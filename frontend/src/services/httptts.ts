@@ -230,10 +230,18 @@ function gatewaySignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
 }
 
 /**
- * 网关合成 URL: /tts?text=&voice=&engine= (engine 可为 auto, 网关服务端自行解析).
- * {text} 截断 500 字后由 searchParams 编码; voice 空串不携带, 网关会用引擎默认音色.
+ * 网关合成 URL: /tts?text=&voice=&engine=&rate= (engine 可为 auto, 网关服务端自行解析).
+ * {text} 截断 500 字后由 searchParams 编码; voice 空串不携带, 网关会用引擎默认音色;
+ * rate 是倍率 (1 = 原速), 网关把它转成 prosody 百分比在合成端变速 —— 比播放端
+ * playbackRate 拉伸更干净, 不产生变调与金属音.
  */
-export function buildGatewayTtsUrl(base: string, text: string, voice: string, engine: string): string {
+export function buildGatewayTtsUrl(
+  base: string,
+  text: string,
+  voice: string,
+  engine: string,
+  rate = 1,
+): string {
   const clipped = text.length > HTTP_TTS_TEXT_LIMIT ? text.slice(0, HTTP_TTS_TEXT_LIMIT) : text;
   const url = new URL(`${normalizeGatewayBase(base)}/tts`);
   url.searchParams.set("text", clipped);
@@ -241,6 +249,9 @@ export function buildGatewayTtsUrl(base: string, text: string, voice: string, en
     url.searchParams.set("voice", voice);
   }
   url.searchParams.set("engine", engine);
+  if (rate !== 1) {
+    url.searchParams.set("rate", String(rate));
+  }
   return url.toString();
 }
 
@@ -274,8 +285,9 @@ export async function fetchGatewayTtsAudioUrl(
   text: string,
   voice: string,
   engine: string,
+  rate = 1,
 ): Promise<string> {
-  const response = await fetch(buildGatewayTtsUrl(base, text, voice, engine), {
+  const response = await fetch(buildGatewayTtsUrl(base, text, voice, engine, rate), {
     signal: AbortSignal.timeout(GATEWAY_TTS_TIMEOUT_MS),
   });
   if (!response.ok) {

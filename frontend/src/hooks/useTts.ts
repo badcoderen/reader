@@ -41,6 +41,60 @@ interface SpeechItem {
   voice?: string;
 }
 
+/**
+ * 单段合成上限(字): 网关对单次请求有 500 字截断, 而网文段落常超这个长度 ——
+ * 直接整段合成会把后半段静默丢掉(念着念着跳段), 首字等待也更久.
+ * 按句切到 200 字左右: 高亮 key 不变(仍停在同一段), 预取覆盖得住, 听感是连续的.
+ */
+const CHUNK_LIMIT = 200;
+
+/** 按句读切长文本(保留标点); 单句仍超限时硬切, 保证每块都不超过 limit */
+function splitLongText(text: string, limit: number): string[] {
+  if (text.length <= limit) {
+    return [text];
+  }
+  const sentences = text.split(/(?<=[。！？!?…；;])/);
+  const chunks: string[] = [];
+  let buffer = "";
+  for (const sentence of sentences) {
+    if (sentence.length > limit) {
+      if (buffer !== "") {
+        chunks.push(buffer);
+        buffer = "";
+      }
+      for (let offset = 0; offset < sentence.length; offset += limit) {
+        chunks.push(sentence.slice(offset, offset + limit));
+      }
+      continue;
+    }
+    if (buffer.length + sentence.length > limit) {
+      chunks.push(buffer);
+      buffer = sentence;
+    } else {
+      buffer += sentence;
+    }
+  }
+  if (buffer !== "") {
+    chunks.push(buffer);
+  }
+  return chunks.filter((chunk) => chunk.trim() !== "");
+}
+
+/** 队列分片: 超长片段拆成多块(同 key / 同音色), 高亮停在原段落不跳 */
+function splitLongItems(queue: SpeechItem[]): SpeechItem[] {
+  const out: SpeechItem[] = [];
+  for (const item of queue) {
+    if (item.text.length <= CHUNK_LIMIT) {
+      out.push(item);
+      continue;
+    }
+    for (const part of splitLongText(item.text, CHUNK_LIMIT)) {
+      out.push({ ...item, text: part });
+    }
+  }
+  return out;
+}
+
 /** 神经音色 (网关/模板) 预取的下一段音频: 播到该段时命中即免等待; 作废时由 promise 结算后补 revoke */
 interface PrefetchEntry {
   cursor: number;
@@ -273,7 +327,7 @@ export function useTts(options: UseTtsOptions): UseTtsResult {
   const buildRoleQueue = useCallback(
     (source: ReaderParagraph[]): SpeechItem[] => {
       if (!multiRole || provider === "system") {
-        return buildQueue(source);
+        return splitLongItems(buildQueue(source));
       }
       const { segments, characters } = analyzeChapter(source);
       const merged = mergeAdjacent(segments);
@@ -287,12 +341,14 @@ export function useTts(options: UseTtsOptions): UseTtsResult {
         settings.setTtsRoleTypes(roleTypes);
       }
       const typeVoices = settings.ttsTypeVoices;
-      return merged.map((segment) => ({
-        key: segment.paragraphKey,
-        text: segment.text,
-        speaker: segment.speaker,
-        voice: voiceForSegment(segment, roleTypes, typeVoices, httpVoice),
-      }));
+      return splitLongItems(
+        merged.map((segment) => ({
+          key: segment.paragraphKey,
+          text: segment.text,
+          speaker: segment.speaker,
+          voice: voiceForSegment(segment, roleTypes, typeVoices, httpVoice),
+        })),
+      );
     },
     [multiRole, provider, gatewayVoices, httpVoice],
   );
@@ -412,14 +468,16 @@ export function useTts(options: UseTtsOptions): UseTtsResult {
   /** 合成一段音频: template 走模板 URL, 其余走网关 (engine = provider|auto, voice = 显式音色或引擎默认) */
   const fetchSegmentAudio = useCallback(
     (item: SpeechItem): Promise<string> => {
-      const { ttsProvider, ttsHttpUrl, ttsHttpVoice, ttsGatewayUrl } = useSettingsStore.getState();
+      const { ttsProvider, ttsHttpUrl, ttsHttpVoice, ttsGatewayUrl, ttsRate } =
+        useSettingsStore.getState();
       // 多角色: 片段自带音色(角色绑定)优先; 单音色模式回落到全局音色
       if (ttsProvider === "template") {
         return fetchTtsAudioUrl(ttsHttpUrl, item.text, item.voice ?? ttsHttpVoice);
       }
       const engine = resolveSynthEngine(ttsProvider);
       const voice = item.voice ?? resolveSynthVoice(engine, ttsHttpVoice);
-      return fetchGatewayTtsAudioUrl(ttsGatewayUrl, item.text, voice, engine);
+      // rate 交给合成端做 prosody 变速: 比播放端拉伸干净, 换语速也不用等重念
+      return fetchGatewayTtsAudioUrl(ttsGatewayUrl, item.text, voice, engine, ttsRate);
     },
     [resolveSynthEngine, resolveSynthVoice],
   );
@@ -749,6 +807,34 @@ export function useTts(options: UseTtsOptions): UseTtsResult {
     }
     playFrom(cursorRef.current, true);
   }, [provider, voiceURI, httpVoice, httpUrl, gatewayUrl, playFrom]);
+
+  /**
+   * 语速(网关/模板音源): 语速是合成参数, 改了就得以新参数重合成当前段才听得到;
+   * 500ms 防抖把步进器的连点吸收成一次重启, 不会每点一下就断一次.
+   * 系统音走 utterance.rate, 本来就即时生效, 不进这条路径.
+   */
+  const rateRef = useRef(rate);
+  useEffect(() => {
+    if (rateRef.current === rate) {
+      return;
+    }
+    rateRef.current = rate;
+    if (statusRef.current !== "playing") {
+      return;
+    }
+    const { ttsProvider } = useSettingsStore.getState();
+    if (ttsProvider === "system" || ttsProvider === "template") {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (statusRef.current === "playing") {
+        playRef.current(cursorRef.current, true);
+      }
+    }, 500);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [rate]);
 
   // 当前朗读段落: data-tts-active + accent/10 底色, 再滚进视口.
   // 直接改 DOM 而不透传 props —— 段落由 Virtuoso/多列渲染, 穿透一层会让整章跟着重渲染.

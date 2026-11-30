@@ -207,11 +207,12 @@ export const TtsBar = React.memo(function TtsBar({ tts }: TtsBarProps) {
           </span>
         ) : null}
 
-        {/* 速度: 仅系统音生效; 网关/模板语速由合成端决定, 禁用展示并悬浮说明 */}
-        {isSystem ? (
+        {/* 速度: 系统音走 utterance.rate, 网关音源把倍率交给合成端做 prosody 变速(音质更干净);
+            只有自定义模板不可控 —— 模板 URL 由用户自己写, 未必认 rate 参数 */}
+        {isSystem || isGateway ? (
           rateStepper
         ) : (
-          <Tooltip content="语速由合成引擎决定, 切换到系统音可调速">
+          <Tooltip content="模板音源的语速由模板服务决定, 换网关或系统音可调速">
             <div className="flex-none">
               <div className="pointer-events-none opacity-40" inert>
                 {rateStepper}
