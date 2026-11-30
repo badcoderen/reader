@@ -75,7 +75,7 @@ const SOURCE_COOKIES_QUERY_KEY = ["sourceCookies"] as const;
 const LIST_ID = "sources-list";
 
 /** 书源管理页: 列表(启用开关/编辑/调试/删除) + 分组 Tabs + 本地搜索 + 导入 + 失效检测 */
-export default function SourcesPage() {
+export default function SourcesPage({ embedded = false }: { embedded?: boolean }) {
   const navigate = useNavigate();
   const { sources, isLoading, isFetching, error, refetch } = useBookSources();
   const toggleEnabled = useToggleSourceEnabled();
@@ -342,93 +342,105 @@ export default function SourcesPage() {
   const filterActive = keyword.trim().length > 0 || currentGroup !== SOURCE_GROUP_ALL;
   const enabledCount = sources.filter((source) => source.enabled).length;
 
-  return (
-    <div className="mx-auto flex min-h-full w-full max-w-5xl flex-col px-4 pb-10 pt-5 sm:px-6 md:px-10 md:pt-8">
-      <PageIntro
-        eyebrow="SOURCE CENTER"
-        title="书源管理"
-        desc="管理搜索来源, 启用后参与检索与更新."
-        action={
-          <>
-            <IconButton
-              variant="ghost"
-              aria-label="刷新书源列表"
-              tooltip="刷新"
-              disabled={isLoading || isFetching}
-              onClick={refetch}
-            >
-              <RotateCw aria-hidden className={cn(isFetching && "ui-spin")} />
+  const actions = (
+    <>
+      <IconButton
+        variant="ghost"
+        aria-label="刷新书源列表"
+        tooltip="刷新"
+        disabled={isLoading || isFetching}
+        onClick={refetch}
+      >
+        <RotateCw aria-hidden className={cn(isFetching && "ui-spin")} />
+      </IconButton>
+      <Button
+        size="sm"
+        variant="secondary"
+        className="hidden sm:inline-flex"
+        onClick={() => navigate("/workbench")}
+      >
+        <ToolCase aria-hidden />
+        工作台
+      </Button>
+      <Button
+        size="sm"
+        variant="secondary"
+        className="hidden sm:inline-flex"
+        onClick={checkInvalid}
+      >
+        <ShieldAlert aria-hidden />
+        检测失效
+      </Button>
+      <Button
+        size="sm"
+        variant="secondary"
+        className="hidden sm:inline-flex"
+        disabled={cleanupTargets.length === 0}
+        onClick={() => setCleanupOpen(true)}
+      >
+        <Trash2 aria-hidden />
+        清理失效源{cleanupTargets.length > 0 ? ` ${cleanupTargets.length}` : ""}
+      </Button>
+      <Button
+        size="sm"
+        className="hidden sm:inline-flex"
+        onClick={() => setImportOpen(true)}
+      >
+        <Download aria-hidden />
+        导入
+      </Button>
+      {/* 移动端: 导入(带文字主按钮) + 更多菜单(语义完整), 避免纯图标不可读 */}
+      <div className="flex items-center gap-2 sm:hidden">
+        <Button size="sm" onClick={() => setImportOpen(true)}>
+          <Download aria-hidden />
+          导入
+        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <IconButton variant="secondary" aria-label="更多操作">
+              <Ellipsis aria-hidden />
             </IconButton>
-            <Button
-              size="sm"
-              variant="secondary"
-              className="hidden sm:inline-flex"
-              onClick={() => navigate("/workbench")}
-            >
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onSelect={() => navigate("/workbench")}>
               <ToolCase aria-hidden />
               工作台
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              className="hidden sm:inline-flex"
-              onClick={checkInvalid}
-            >
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={checkInvalid}>
               <ShieldAlert aria-hidden />
               检测失效
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              className="hidden sm:inline-flex"
+            </DropdownMenuItem>
+            <DropdownMenuItem
               disabled={cleanupTargets.length === 0}
-              onClick={() => setCleanupOpen(true)}
+              onSelect={() => setCleanupOpen(true)}
             >
               <Trash2 aria-hidden />
               清理失效源{cleanupTargets.length > 0 ? ` ${cleanupTargets.length}` : ""}
-            </Button>
-            <Button
-              size="sm"
-              className="hidden sm:inline-flex"
-              onClick={() => setImportOpen(true)}
-            >
-              <Download aria-hidden />
-              导入
-            </Button>
-            {/* 移动端: 导入(带文字主按钮) + 更多菜单(语义完整), 避免纯图标不可读 */}
-            <div className="flex items-center gap-2 sm:hidden">
-              <Button size="sm" onClick={() => setImportOpen(true)}>
-                <Download aria-hidden />
-                导入
-              </Button>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <IconButton variant="secondary" aria-label="更多操作">
-                    <Ellipsis aria-hidden />
-                  </IconButton>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onSelect={() => navigate("/workbench")}>
-                    <ToolCase aria-hidden />
-                    工作台
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onSelect={checkInvalid}>
-                    <ShieldAlert aria-hidden />
-                    检测失效
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    disabled={cleanupTargets.length === 0}
-                    onSelect={() => setCleanupOpen(true)}
-                  >
-                    <Trash2 aria-hidden />
-                    清理失效源{cleanupTargets.length > 0 ? ` ${cleanupTargets.length}` : ""}
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          </>
-        }
-      />
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+    </>
+  );
+
+  return (
+    <div
+      className={cn(
+        embedded
+          ? "flex flex-col gap-5"
+          : "mx-auto flex min-h-full w-full max-w-5xl flex-col px-4 pb-10 pt-5 sm:px-6 md:px-10 md:pt-8",
+      )}
+    >
+      {embedded ? (
+        <div className="flex flex-wrap items-center gap-2">{actions}</div>
+      ) : (
+        <PageIntro
+          eyebrow="SOURCE CENTER"
+          title="书源管理"
+          desc="管理搜索来源, 启用后参与检索与更新."
+          action={actions}
+        />
+      )}
       <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2">
         <Input
           aria-label="在书源中筛选"

@@ -13,8 +13,7 @@ const LoginPage = lazyPage(() => import("@/pages/LoginPage"));
 const ShelfPage = lazyPage(() => import("@/pages/ShelfPage"));
 const SearchPage = lazyPage(() => import("@/pages/SearchPage"));
 const LibraryPage = lazyPage(() => import("@/pages/LibraryPage"));
-const SourcesPage = lazyPage(() => import("@/pages/SourcesPage"));
-const SourceHealthPage = lazyPage(() => import("@/pages/SourceHealthPage"));
+const SourceCenterPage = lazyPage(() => import("@/pages/SourceCenterPage"));
 const CacheManagePage = lazyPage(() => import("@/pages/CacheManagePage"));
 const SourceWorkbenchPage = lazyPage(() => import("@/pages/SourceWorkbenchPage"));
 const RssPage = lazyPage(() => import("@/pages/RssPage"));
@@ -55,8 +54,9 @@ export default function App() {
           <Route path="/" element={<ShelfPage />} />
           <Route path="/search" element={<SearchPage />} />
           <Route path="/library" element={<LibraryPage />} />
-          <Route path="/sources" element={<SourcesPage />} />
-          <Route path="/source-health" element={<SourceHealthPage />} />
+          <Route path="/sources" element={<SourceCenterPage />} />
+          {/* 旧入口: 体检已并入书源页, 保留重定向避免收藏夹失效 */}
+          <Route path="/source-health" element={<Navigate to="/sources?view=health" replace />} />
           <Route path="/cache-manage" element={<CacheManagePage />} />
           <Route path="/workbench" element={<SourceWorkbenchPage />} />
           <Route path="/rss" element={<RssPage />} />

@@ -10,7 +10,6 @@ import {
   CACHE_MANAGE_NAV_ITEM,
   NAV_ITEMS,
   SETTINGS_NAV_ITEM,
-  SOURCE_HEALTH_NAV_ITEM,
   type NavItem,
 } from "./nav";
 import { Tooltip, cn } from "@/components/ui";
@@ -132,7 +131,6 @@ export function SideNavContent({ collapsed, onNavigate, onToggleCollapse }: Side
         ))}
         <div className="my-3 border-t border-border/60" />
         <NavSectionLabel collapsed={collapsed}>工具箱</NavSectionLabel>
-        <SideNavItem item={SOURCE_HEALTH_NAV_ITEM} collapsed={collapsed} onNavigate={onNavigate} />
         <SideNavItem item={CACHE_MANAGE_NAV_ITEM} collapsed={collapsed} onNavigate={onNavigate} />
         <div className="my-3 border-t border-border/60" />
         <SideNavItem item={ADVANCED_NAV_ITEM} collapsed={collapsed} onNavigate={onNavigate} />

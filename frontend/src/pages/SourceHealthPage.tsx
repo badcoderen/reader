@@ -86,7 +86,7 @@ const STATUS_FILTERS: { value: StatusFilter; label: string }[] = [
  * 与原生「失效源检测」的区别: 原生是后端在搜索/换源失败时被动打标记, 这里是一键
  * 主动、受控并发地把选中的源都打一遍搜索接口, 得到即时的可用性快照。
  */
-export default function SourceHealthPage() {
+export default function SourceHealthPage({ embedded = false }: { embedded?: boolean }) {
   const { sources, isLoading, isFetching, refetch } = useBookSources();
   const deleteMutation = useDeleteBookSources();
 
@@ -271,11 +271,13 @@ export default function SourceHealthPage() {
 
   return (
     <div className="flex flex-col gap-5">
-      <PageIntro
-        eyebrow="工具箱 · 源中心"
-        title="书源体检"
-        desc="逐源真跑一次搜索, 把源分成「正常 / 无结果 / 失效」三类, 一键清理坏源; 结果会记住, 下次进来还在."
-      />
+      {embedded ? null : (
+        <PageIntro
+          eyebrow="工具箱 · 源中心"
+          title="书源体检"
+          desc="逐源真跑一次搜索, 把源分成「正常 / 无结果 / 失效」三类, 一键清理坏源; 结果会记住, 下次进来还在."
+        />
+      )}
 
       {/* 工具栏 */}
       <div className="flex flex-wrap items-center gap-3">
