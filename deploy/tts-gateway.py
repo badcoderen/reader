@@ -460,6 +460,26 @@ DEFAULT_VOICE = {"kokoro": "zm_yunxi", "cosyvoice": "中文男", "gptsovits": ""
                  "edge": "zh-CN-YunxiNeural", "tencent": "101050", "aliyun": "zhiqi_emo",
                  "volc": "BV001_streaming", "generic": ""}
 
+# edge 音色的中文别名: edge_tts.list_voices() 只给 ShortName + 英文 Gender,
+# 中文书朗读场景下「晓晓 · 女 · 温暖」比「zh-CN-XiaoxiaoNeural · Female」直观得多。
+# 没收录的音色回落原始 ShortName, 不影响可用性。
+EDGE_VOICE_ALIAS = {
+    "zh-CN-XiaoxiaoNeural": "晓晓 · 女 · 温暖",
+    "zh-CN-XiaoyiNeural": "晓伊 · 女 · 活泼",
+    "zh-CN-YunxiNeural": "云希 · 男 · 叙述（推荐）",
+    "zh-CN-YunjianNeural": "云健 · 男 · 沉稳",
+    "zh-CN-YunyangNeural": "云扬 · 男 · 播报",
+    "zh-CN-YunxiaNeural": "云夏 · 男 · 少年",
+    "zh-CN-liaoning-XiaobeiNeural": "晓北 · 女 · 东北话",
+    "zh-CN-shaanxi-XiaoniNeural": "晓妮 · 女 · 陕西话",
+    "zh-HK-HiuGaaiNeural": "曉佳 · 女 · 粤语",
+    "zh-HK-HiuMaanNeural": "曉曼 · 女 · 粤语",
+    "zh-HK-WanLungNeural": "雲龍 · 男 · 粤语",
+    "zh-TW-HsiaoChenNeural": "曉臻 · 女 · 国语",
+    "zh-TW-HsiaoYuNeural": "曉雨 · 女 · 国语",
+    "zh-TW-YunJheNeural": "雲哲 · 男 · 国语",
+}
+
 
 def engine_states() -> list[dict]:
     gpu = has_gpu()
@@ -513,7 +533,8 @@ def voices_of(engine_id: str) -> list[dict]:
     if e["voices"] is None:
         import edge_tts
         raw = asyncio.run(edge_tts.list_voices())
-        return [{"id": v["ShortName"], "name": f"{v['ShortName']} · {v.get('Gender', '')}",
+        return [{"id": v["ShortName"], "name": EDGE_VOICE_ALIAS.get(
+                     v["ShortName"], f"{v['ShortName']} · {v.get('Gender', '')}"),
                  "gender": v.get("Gender", "")} for v in raw]
     return [{"id": i, "name": n} for i, n in e["voices"]]
 
