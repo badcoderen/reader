@@ -260,12 +260,47 @@ export function assignRoleTypes(
   return out;
 }
 
+/**
+ * Kokoro 中文音色的类型默认绑定。
+ * 音色库只有 zf_001 这类编号、没有语义名, 这里按性别挑一组编号顶上;
+ * 否则多角色朗读会全部落到同一个音色(网关对未知音色统一兜底默认值)。
+ */
+export const KOKORO_TYPE_VOICES: Record<string, string> = {
+  youngMale: "zm_009",
+  youngFemale: "zf_003",
+  middleMale: "zm_010",
+  middleFemale: "zf_001",
+  oldMale: "zm_011",
+  oldFemale: "zf_005",
+  child: "zf_004",
+};
+
+/**
+ * 音色名是否属于该引擎的命名空间。
+ * edge 用 `zh-CN-XxxNeural` 这类 BCP-47 名, kokoro 用 `zf_/zm_` 编号; 换引擎后
+ * 旧音色留着会让界面显示一个根本发不出去的名字(网关会兜底成默认音色),
+ * 读出来的和显示的不一致, 所以这类取值统一按「引擎默认」处理。
+ */
+export function voiceFitsEngine(engine: string, voice: string): boolean {
+  if (voice === "") {
+    return true;
+  }
+  if (engine === "kokoro") {
+    return /^z[fm]_/.test(voice);
+  }
+  if (engine === "edge") {
+    return voice.startsWith("zh-");
+  }
+  return true;
+}
+
 /** 片段 → 实际音色: 角色 → 类型 → 类型音色; 旁白或未配置时回落全局音色 */
 export function voiceForSegment(
   segment: TtsSegment,
   roleTypes: Readonly<Record<string, string>>,
   typeVoices: Readonly<Record<string, string>>,
   narrationVoice: string,
+  engine = "",
 ): string {
   if (segment.speaker === "") {
     return narrationVoice;
@@ -274,7 +309,13 @@ export function voiceForSegment(
   if (type === undefined) {
     return narrationVoice;
   }
-  // 类型音色优先取用户配置, 未配置则用内置默认(开箱即用), 再不行才回落旁白音色
-  const voice = typeVoices[type] ?? DEFAULT_TYPE_VOICES[type];
-  return voice === undefined || voice === "" ? narrationVoice : voice;
+  // 用户配置优先, 但跨引擎残留的音色(edge 名配 kokoro 引擎)直接忽略:
+  // 否则网关会把它兜底成同一个默认音色, 几个角色听起来毫无区别
+  const configured = typeVoices[type];
+  if (configured !== undefined && configured !== "" && voiceFitsEngine(engine, configured)) {
+    return configured;
+  }
+  // 再不行用各引擎内置默认(开箱即用), 最后才回落旁白音色
+  const fallback = engine === "kokoro" ? KOKORO_TYPE_VOICES[type] : DEFAULT_TYPE_VOICES[type];
+  return fallback === undefined || fallback === "" ? narrationVoice : fallback;
 }

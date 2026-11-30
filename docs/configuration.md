@@ -94,12 +94,12 @@ pip install edge-tts
 python3 tts-gateway.py        # 默认 :9912, 配置 ~/.local/share/tts-gateway-config.json
 ```
 
-- 引擎: edge-tts(免费云神经音, 中文音色内置筛选); 可配腾讯/阿里/火山等密钥云
+- 引擎: `kokoro`(本地离线, 见下) / `edge`(免费云神经音, 中文音色内置筛选) / 腾讯/阿里/火山等密钥云
 - 前端「设置 → 阅读偏好 → TTS」网关地址填 `http://<运行网关的机器IP>:9912`(无反代时直连); 若配了反代也可留空走同源 `/tts-gateway`
 - 不装网关: 朗读自动降级为浏览器系统语音
 
 **语速**(`/tts?...&rate=1.25`): 倍率交给合成端做 prosody 变速, 比播放端 `playbackRate`
-拉伸干净(不变调、无金属音)。目前只有 `edge` 在合成端支持, 其他引擎忽略该参数。
+拉伸干净(不变调、无金属音)。`edge` 与 `kokoro` 在合成端支持, 其他引擎忽略该参数。
 
 **容器部署**(NAS 上的推荐姿势, 与 compose 同网络):
 
@@ -127,6 +127,38 @@ location /tts-gateway/ {
 
 **长段落**: 前端按 200 字把长段切块再逐块合成(网关单次请求有 500 字截断,
 整段发过去会静默丢掉后半段)。切块后高亮仍停在原段落, 靠预取衔接, 听感是连续的。
+
+### Kokoro 本地离线合成
+
+Kokoro-82M 中文版(v1.1-zh)跑 ONNX, 不需要 GPU。8 核 Ryzen 实测 RTF 0.21, 比实时快约
+5 倍; 完全离线, 不受微软侧限流影响, 断网也能念。
+
+三个文件放同一目录(`endpoints.kokoro_onnx_dir`, 容器里默认 `/models`):
+
+| 文件 | 大小 | 说明 |
+|---|---|---|
+| `kokoro-v1.1-zh.fp16.onnx` | 156MB | 半精度权重, 体积与质量均衡(int8 114MB / 全精度 326MB) |
+| `voices-v1.1-zh.bin` | 52MB | 100 个中文音色(`zf_*` 女声 / `zm_*` 男声) |
+| `config.json` | 3KB | 词表配置, **缺了 token 与音素映射错位, 念出来是噪音** |
+
+```bash
+BASE=https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1
+curl -LO $BASE/kokoro-v1.1-zh.fp16.onnx
+curl -LO $BASE/voices-v1.1-zh.bin
+curl -L -o config.json \
+  https://hf-mirror.com/hexgrad/Kokoro-82M-v1.1-zh/resolve/main/config.json
+```
+
+依赖: `kokoro-onnx`、`misaki[zh]`(jieba 分词/多音字/数字转读/注音)、`soundfile`、
+`espeakng-loader`(中英混排时英文转音素, pip 包自带 espeak-ng 与音库, 不必装系统包)。
+
+- 中文**必须**用 v1.1-zh: v1.0 是纯英文模型, 喂中文只会得到噪音
+- 音素化后 `言`/`文`/`我` 这类汉字是 Kokoro 的词表设计(分别代表 `ㄧㄢ`/`ㄨㄣ`/`ㄨㄛ`),
+  不是乱码; 词表只有 171 个 token, 靠汉字压缩复合韵母
+- 音色 ID 是 `zf_001` 这类编号、无语义名, 网关按「女声 001 / 男声 009」列出
+- 换引擎后残留的旧音色名(如 edge 的 `zh-CN-YunxiNeural`)网关会回落到默认音色, 不会 502
+- 默认音色 `zf_001`; `auto` 在 kokoro 可用且 RTF ≤ 1.2 时优先选它(慢机器上自动让位给 edge)
+- 服务启动后台预热(模型 + G2P 约 4 秒), 第一段朗读不必等冷启动
 
 ### 词典(选中查词)
 

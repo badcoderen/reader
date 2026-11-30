@@ -9,7 +9,7 @@
   GET  /health
   GET  /engines            → {gpu, auto, engines:[{id,name,kind,available,reason,gpu,rtf?,setup}]}
   GET  /voices?engine=<id> → [{id,name,gender?}]
-  GET  /tts?text=&voice=&engine=<id|auto>&rate=<倍率> → 音频字节 (rate 仅 edge 在合成端生效, 缺省 1.0)
+  GET  /tts?text=&voice=&engine=<id|auto>&rate=<倍率> → 音频字节 (rate 在 edge/kokoro 合成端生效, 缺省 1.0)
   GET  /config             → 掩码配置视图 {sections:{...masked}, endpoints:{...}}
   POST /config             → body {section:{field:str}} 合并落盘 (空串=清除), 回掩码视图
   POST /test               → body {engine, voice?} 真实合成一段, 回 {ok, ms, error?}
@@ -32,6 +32,7 @@ import uuid
 import wave
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Lock, Thread
 from urllib.parse import urlparse, parse_qs, quote
 
 PORT = 9912
@@ -142,6 +143,8 @@ def apply_config(patch: dict) -> None:
 _gpu_cache: bool | None = None
 _edge_import_ok: bool | None = None
 _kokoro_inst = None
+_kokoro_g2p = None
+_kokoro_lock = Lock()
 _rtf_cache: dict[str, float] = {}
 _aliyun_token: dict[str, float | str] = {"id": "", "expire": 0.0}
 
@@ -173,25 +176,138 @@ def post_json(url: str, payload: dict, timeout: float = 120, headers: dict | Non
 
 # ---------- 引擎实现: 统一返回 (音频字节, content-type) ----------
 
-def kokoro_onnx_ready() -> bool:
+# v1.1-zh 才是中文模型；v1.0 只有英文，喂中文会读成噪音
+KOKORO_ZH_MODELS = ("kokoro-v1.1-zh.fp16.onnx", "kokoro-v1.1-zh.onnx",
+                    "kokoro-v1.1-zh.int8.onnx")
+KOKORO_ZH_DEFAULT = "zf_001"
+
+
+def _kokoro_paths() -> tuple[str, str, bool] | None:
+    """返回 (模型路径, 音色库路径, 是否中文版)；凑不齐一套返回 None。"""
     d = CFG["endpoints"]["kokoro_onnx_dir"]
-    return (os.path.exists(os.path.join(d, "kokoro-v1.0.onnx"))
-            and os.path.exists(os.path.join(d, "voices-v1.0.bin")))
+    if not d:
+        return None
+    voices_zh = os.path.join(d, "voices-v1.1-zh.bin")
+    if os.path.exists(voices_zh):
+        for name in KOKORO_ZH_MODELS:
+            model = os.path.join(d, name)
+            if os.path.exists(model):
+                return model, voices_zh, True
+    model = os.path.join(d, "kokoro-v1.0.onnx")
+    voices = os.path.join(d, "voices-v1.0.bin")
+    if os.path.exists(model) and os.path.exists(voices):
+        return model, voices, False
+    return None
+
+
+def kokoro_onnx_ready() -> bool:
+    return _kokoro_paths() is not None
 
 
 def kokoro_instance():
     global _kokoro_inst
     if _kokoro_inst is None:
-        from kokoro_onnx import Kokoro
-        d = CFG["endpoints"]["kokoro_onnx_dir"]
-        _kokoro_inst = Kokoro(os.path.join(d, "kokoro-v1.0.onnx"), os.path.join(d, "voices-v1.0.bin"))
+        with _kokoro_lock:
+            if _kokoro_inst is None:
+                from kokoro_onnx import Kokoro
+                model, voices, is_zh = _kokoro_paths()
+                kwargs = {}
+                if is_zh:
+                    # 中文版必须给词表配置，否则 token 与音素映射错位，合成出来是噪音
+                    cfg = os.path.join(os.path.dirname(model), "config.json")
+                    if os.path.exists(cfg):
+                        kwargs["vocab_config"] = cfg
+                _kokoro_inst = (Kokoro(model, voices, **kwargs), is_zh)
     return _kokoro_inst
 
 
-def synth_kokoro(text: str, voice: str) -> tuple[bytes, str]:
-    if kokoro_onnx_ready():
+class _EnFallback:
+    """整段英文交给 espeak 音素化，输出与 Kokoro 英文词表对齐的 IPA。
+
+    misaki 的 EspeakFallback 只认 MToken 对象，而 zh.ZHG2P 传的是裸字符串
+    (它自己在 TODO 里也承认这块是脆的)，这里用最小鸭子类型把两头接起来。
+    没有它时 ZHG2P 会把英文整段替换成 ❓，中英混排的词就丢了。
+    """
+
+    def __init__(self):
+        from misaki import espeak
+        self._fb = espeak.EspeakFallback(False)  # False = 美音
+
+    def __call__(self, text: str) -> str:
+        class _Tok:
+            __slots__ = ("text",)
+
+        tok = _Tok()
+        tok.text = text
+        try:
+            ps, _ = self._fb(tok)
+            return ps or ""
+        except Exception:  # noqa: BLE001
+            return ""
+
+
+def kokoro_g2p():
+    """中文 G2P: 字素 → 音素。夹在中文里的英文/数字由 espeak-ng 兜底。"""
+    global _kokoro_g2p
+    if _kokoro_g2p is None:
+        with _kokoro_lock:
+            if _kokoro_g2p is None:
+                from misaki import zh
+                en = None
+                try:
+                    en = _EnFallback()
+                except Exception:  # noqa: BLE001  没装 espeak 就退回纯中文模式
+                    pass
+                _kokoro_g2p = zh.ZHG2P(version="1.1", en_callable=en)
+    return _kokoro_g2p
+
+
+def _kokoro_zh_name(vid: str) -> str:
+    """音色库里只有 zf_001 这类编号，翻成「女声 001」至少能看出性别。"""
+    if vid.startswith("zf_"):
+        return f"女声 {vid[3:]}"
+    if vid.startswith("zm_"):
+        return f"男声 {vid[3:]}"
+    return vid
+
+
+def kokoro_voice_ids() -> list[str]:
+    """音色库里的全部 key，用于前端下拉（避免把音色名写死写错）。"""
+    paths = _kokoro_paths()
+    if not paths:
+        return []
+    import numpy as np
+    try:
+        data = np.load(paths[1])
+        return [str(k) for k in getattr(data, "files", [])]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+_kokoro_voices: set[str] | None = None
+
+
+def kokoro_voice_set() -> set[str]:
+    global _kokoro_voices
+    if _kokoro_voices is None:
+        _kokoro_voices = set(kokoro_voice_ids())
+    return _kokoro_voices
+
+
+def synth_kokoro(text: str, voice: str, rate: float = 1.0) -> tuple[bytes, str]:
+    paths = _kokoro_paths()
+    if paths:
         import numpy as np
-        samples, sr = kokoro_instance().create(text, voice=voice or "zm_yunxi", speed=1.0)
+        kokoro, is_zh = kokoro_instance()
+        # 换引擎时前端残留的旧音色(如 edge 的 zh-CN-YunxiNeural)在本地库里不存在,
+        # 直接喂进去会 KeyError → 502 → 前端白白回退系统音
+        if voice not in kokoro_voice_set():
+            voice = KOKORO_ZH_DEFAULT if is_zh else "af_heart"
+        if is_zh:
+            phonemes, _ = kokoro_g2p()(text)
+            samples, sr = kokoro.create(phonemes, voice=voice, speed=rate, is_phonemes=True)
+        else:
+            samples, sr = kokoro.create(text, voice=voice, speed=rate)
         pcm = np.clip(samples, -1.0, 1.0)
         buf = io.BytesIO()
         with wave.open(buf, "wb") as w:
@@ -211,9 +327,10 @@ def measure_kokoro_rtf() -> float:
     t0 = time.monotonic()
     audio, _ = synth_kokoro(
         "少年踏出村子的那一刻，身后是整个村子的期盼，风从山那边吹来，带着草木与泥土的气息，他回头看了一眼，便再也没有回头。",
-        "zm_yunxi")
+        KOKORO_ZH_DEFAULT)
     dt = time.monotonic() - t0
-    rtf = dt / max(len(audio) / (24000 * 2), 0.01)
+    # 44 字节是 WAV 头，别算进音频时长
+    rtf = dt / max((len(audio) - 44) / (24000 * 2), 0.01)
     _rtf_cache["kokoro"] = rtf
     return rtf
 
@@ -406,12 +523,10 @@ ENGINES: list[dict] = [
     {"id": "kokoro", "name": "Kokoro (自建·ONNX)", "kind": "self-hosted",
      "synth": synth_kokoro,
      "probe": lambda: kokoro_onnx_ready() or http_probe(f"{CFG['endpoints']['kokoro_url']}/v1/models"),
-     "setup": "配置模型目录 (kokoro-v1.0.onnx + voices-v1.0.bin) 或 Kokoro-FastAPI 端点",
-     "config_fields": [("endpoints.kokoro_onnx_dir", "模型目录 (含 kokoro-v1.0.onnx)"),
+     "setup": "配置模型目录 (kokoro-v1.1-zh.fp16.onnx + voices-v1.1-zh.bin + config.json)；纯离线，不依赖云服务",
+     "config_fields": [("endpoints.kokoro_onnx_dir", "模型目录 (含 kokoro-v1.1-zh*.onnx)"),
                        ("endpoints.kokoro_url", "Kokoro-FastAPI 端点 (无模型时代理)")],
-     "voices": [("zm_yunxi", "中文·男·叙述"), ("zf_xiaoxiao", "中文·女·暖"),
-                ("zm_yunjian", "中文·男·沉"), ("zm_yunyang", "中文·男·播报"),
-                ("zf_xiaobei", "中文·女·东北"), ("am_adam", "英文·男"), ("af_heart", "英文·女")]},
+     "voices": None},
     {"id": "cosyvoice", "name": "CosyVoice (自建·流式)", "kind": "self-hosted",
      "synth": synth_cosyvoice, "probe": lambda: http_probe(f"{CFG['endpoints']['cosyvoice_url']}/"),
      "setup": "配置 CosyVoice server 端点",
@@ -456,7 +571,7 @@ ENGINES: list[dict] = [
      "voices": [("", "模板内置")]},
 ]
 
-DEFAULT_VOICE = {"kokoro": "zm_yunxi", "cosyvoice": "中文男", "gptsovits": "",
+DEFAULT_VOICE = {"kokoro": KOKORO_ZH_DEFAULT, "cosyvoice": "中文男", "gptsovits": "",
                  "edge": "zh-CN-YunxiNeural", "tencent": "101050", "aliyun": "zhiqi_emo",
                  "volc": "BV001_streaming", "generic": ""}
 
@@ -527,15 +642,23 @@ def auto_engine() -> str:
 
 
 def voices_of(engine_id: str) -> list[dict]:
-    e = next((x for x in ENGINES if x["id"] == engine_id), None)
+    e = engine_by_id(engine_id)
     if e is None:
         return []
-    if e["voices"] is None:
+    if engine_id == "edge":
         import edge_tts
         raw = asyncio.run(edge_tts.list_voices())
         return [{"id": v["ShortName"], "name": EDGE_VOICE_ALIAS.get(
                      v["ShortName"], f"{v['ShortName']} · {v.get('Gender', '')}"),
                  "gender": v.get("Gender", "")} for v in raw]
+    if engine_id == "kokoro":
+        # 直接读音色库的 key，避免写死后与模型版本对不上；只给中文音色，女声在前按编号排
+        ids = [i for i in kokoro_voice_ids() if i.startswith(("zf_", "zm_"))]
+        ids.sort(key=lambda i: (0 if i.startswith("zf_") else 1, i))
+        return [{"id": i, "name": _kokoro_zh_name(i),
+                 "gender": "female" if i.startswith("zf_") else "male"} for i in ids]
+    if e["voices"] is None:
+        return []
     return [{"id": i, "name": n} for i, n in e["voices"]]
 
 
@@ -635,9 +758,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             rate = parse_rate((qs.get("rate") or ["1"])[0])
             try:
-                # 语速只有 edge 在合成端支持 (prosody); 其他引擎保持原签名不动
+                # 合成端支持倍速的引擎直接吃 rate；其余保持原签名
                 if engine_id == "edge":
                     audio, ctype = synth_edge(text, voice, rate)
+                elif engine_id == "kokoro":
+                    audio, ctype = synth_kokoro(text, voice, rate)
                 else:
                     audio, ctype = engine["synth"](text, voice)
             except Exception as exc:  # noqa: BLE001
@@ -648,6 +773,21 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b"not found", "text/plain")
 
 
+def _warm_kokoro() -> None:
+    """后台预加载模型与 G2P：约 2 秒，别让第一段朗读干等。"""
+    if not kokoro_onnx_ready():
+        return
+    try:
+        t0 = time.monotonic()
+        kokoro_instance()
+        kokoro_g2p()
+        rtf = measure_kokoro_rtf()
+        print(f"[kokoro] 预热完成 {time.monotonic() - t0:.1f}s, rtf={rtf:.2f}", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[kokoro] 预热失败: {type(exc).__name__}: {exc}", flush=True)
+
+
 if __name__ == "__main__":
     load_config()
+    Thread(target=_warm_kokoro, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

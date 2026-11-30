@@ -131,7 +131,9 @@ export const defaultSettings: SettingsData = {
   ttsProvider: "auto",
   ttsGatewayUrl: TTS_GATEWAY_DEFAULT_URL,
   ttsHttpUrl: EDGE_TTS_LOCAL_TEMPLATE,
-  ttsHttpVoice: "zh-CN-YunxiNeural",
+  // 空串 = 跟引擎默认（edge → zh-CN-YunxiNeural, kokoro → zf_001）；写死某个引擎的
+  // 音色名会在切引擎后失效，界面显示的和实际念的对不上
+  ttsHttpVoice: "",
   ttsAutoNext: true,
   ttsMultiRole: false,
   ttsRoleTypes: {},

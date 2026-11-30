@@ -141,7 +141,7 @@ export function ttsGatewayVoicesQueryKey(engine: string): readonly ["ttsGatewayV
 
 /** 各引擎默认音色 (与网关 DEFAULT_VOICE 同口径): ttsHttpVoice 为空串时使用 */
 export const DEFAULT_GATEWAY_VOICE: Record<string, string> = {
-  kokoro: "zm_yunxi",
+  kokoro: "zf_001",
   cosyvoice: "中文男",
   edge: "zh-CN-YunxiNeural",
   tencent: "101050",

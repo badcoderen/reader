@@ -346,11 +346,11 @@ export function useTts(options: UseTtsOptions): UseTtsResult {
           key: segment.paragraphKey,
           text: segment.text,
           speaker: segment.speaker,
-          voice: voiceForSegment(segment, roleTypes, typeVoices, httpVoice),
+          voice: voiceForSegment(segment, roleTypes, typeVoices, httpVoice, resolvedEngine),
         })),
       );
     },
-    [multiRole, provider, gatewayVoices, httpVoice],
+    [multiRole, provider, gatewayVoices, httpVoice, resolvedEngine],
   );
 
   const [status, setStatus] = useState<TtsStatus>("idle");

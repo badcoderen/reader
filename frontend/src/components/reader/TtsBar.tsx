@@ -16,6 +16,7 @@ import {
 } from "@/components/ui";
 import type { UseTtsResult } from "@/hooks/useTts";
 import { DEFAULT_GATEWAY_VOICE, HTTP_TTS_VOICE_PRESETS } from "@/services/httptts";
+import { voiceFitsEngine } from "@/lib/ttsRoles";
 import { TTS_RATE_RANGE } from "@/stores/settings-store";
 
 export interface TtsBarProps {
@@ -57,8 +58,14 @@ export const TtsBar = React.memo(function TtsBar({ tts }: TtsBarProps) {
   const voiceInPresets =
     tts.httpVoice === "" ||
     HTTP_TTS_VOICE_PRESETS.some((preset) => preset.value === tts.httpVoice);
+  // 跨引擎残留的音色 (上次用 edge、这次引擎解析成 kokoro) 不参与回显, 直接算作「引擎默认」
+  const voiceValue =
+    tts.httpVoice === "" || !voiceFitsEngine(resolvedEngine, tts.httpVoice)
+      ? ENGINE_DEFAULT_VOICE_VALUE
+      : tts.httpVoice;
   const voiceInGateway =
-    tts.httpVoice === "" || gatewayVoices.some((voice) => voice.id === tts.httpVoice);
+    voiceValue === ENGINE_DEFAULT_VOICE_VALUE ||
+    gatewayVoices.some((voice) => voice.id === tts.httpVoice);
   // 「引擎默认」项旁回显的默认音色: 默认映射优先, 其次音色清单首个非空项
   const engineDefaultVoice =
     DEFAULT_GATEWAY_VOICE[resolvedEngine] ??
@@ -235,7 +242,7 @@ export const TtsBar = React.memo(function TtsBar({ tts }: TtsBarProps) {
           <div className="flex min-w-0 flex-none items-center gap-1.5">
             {/* 网关音色: 引擎默认 + /voices 清单 + 自定义… (回显清单外音色名) */}
             <Select
-              value={tts.httpVoice === "" ? ENGINE_DEFAULT_VOICE_VALUE : tts.httpVoice}
+              value={voiceValue}
               onValueChange={(value) => {
                 if (value === CUSTOM_VOICE_VALUE) {
                   setCustomVoiceOpen(true);
