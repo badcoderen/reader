@@ -128,6 +128,9 @@ export const GATEWAY_TTS_TIMEOUT_MS = 180_000;
 /** 能力清单/音色清单的缓存时长 (ms) */
 const GATEWAY_QUERY_STALE_MS = 5 * 60_000;
 
+/** 网关不可达时的重试间隔 (ms): 页面比网关活得久是常态(容器重启/后装网关), 失败不能永久卡住 */
+const GATEWAY_RETRY_INTERVAL_MS = 10_000;
+
 /** 能力清单查询 key (固定 key; 网关地址变化时整体作废重拉) */
 export const TTS_GATEWAY_STATUS_QUERY_KEY = ["ttsGatewayStatus"] as const;
 
@@ -322,7 +325,11 @@ export async function testGatewayEngine(base: string, engine: string): Promise<v
 
 /**
  * 网关能力清单查询 (key ['ttsGatewayStatus']): 网关地址变化时把清单、配置与全部音色缓存一起作废重拉;
- * 网关不可达静默失败 (retry:false, 不弹 toast), UI 退化为只显示 自动/模板/系统音.
+ * 网关不可达静默失败 (不弹 toast), UI 退化为只显示 自动/模板/系统音.
+ *
+ * 失败必须能自己恢复: 页面常常比网关活得久 (容器重启、网关后装), 早期版本 retry:false 让查询
+ * 永久停在 error 态, 于是引擎/音色下拉一直是空的——表现就是「桌面端调不了引擎也调不了音色」,
+ * 而手机端新开页面一次就拉到了。所以失败后按固定间隔重试, 成功后回到正常缓存。
  */
 export function useTtsGatewayStatus(base: string) {
   const queryClient = useQueryClient();
@@ -340,17 +347,22 @@ export function useTtsGatewayStatus(base: string) {
     queryKey: TTS_GATEWAY_STATUS_QUERY_KEY,
     queryFn: ({ signal }) => fetchGatewayStatus(base, signal),
     staleTime: GATEWAY_QUERY_STALE_MS,
-    retry: false,
+    retry: 1,
+    refetchInterval: (query) => (query.state.status === "error" ? GATEWAY_RETRY_INTERVAL_MS : false),
   });
 }
 
-/** 引擎音色清单查询 (key ['ttsGatewayVoices', engine]): engine 空串 (auto 未解析/非网关音源) 不发请求 */
+/**
+ * 引擎音色清单查询 (key ['ttsGatewayVoices', engine]): engine 空串 (auto 未解析/非网关音源) 不发请求。
+ * 与能力清单同口径: 失败后间隔重试, 否则网关晚就绪会让音色下拉永久为空。
+ */
 export function useTtsGatewayVoices(base: string, engine: string) {
   return useQuery({
     queryKey: ttsGatewayVoicesQueryKey(engine),
     queryFn: ({ signal }) => fetchGatewayVoices(base, engine, signal),
     staleTime: GATEWAY_QUERY_STALE_MS,
-    retry: false,
+    retry: 1,
+    refetchInterval: (query) => (query.state.status === "error" ? GATEWAY_RETRY_INTERVAL_MS : false),
     enabled: engine !== "",
   });
 }

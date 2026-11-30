@@ -33,6 +33,9 @@ const CUSTOM_VOICE_VALUE = "__custom__";
 /** 音色下拉「引擎默认」项的哨兵值: 对应 ttsHttpVoice 空串 (合成时解析为该引擎默认音色) */
 const ENGINE_DEFAULT_VOICE_VALUE = "__engine_default__";
 
+/** 内置音源项: 恒在下拉里, 不进网关能力清单, 也不该被当成「清单里缺项」再补一遍 */
+const BUILTIN_PROVIDERS: readonly string[] = ["auto", "template", "system"];
+
 /**
  * 朗读浮动条: 挂在阅读页底部, 只在朗读中/暂停时出现 (idle 直接不渲染).
  * 桌面居中收窄成一条, 移动端全宽贴底并让开安全区; 控件多时自动折行.
@@ -75,8 +78,12 @@ export const TtsBar = React.memo(function TtsBar({ tts }: TtsBarProps) {
     gatewayVoices.find((voice) => voice.id !== "")?.id ??
     "";
   // 已选引擎不在能力清单里 (网关暂不可达/引擎下线): 补一项, 触发器才不至于空白
+  // 内置项 (auto/模板/系统音) 本来就在下拉里, 再补就重复了 —— 之前 provider=auto 且清单为空时
+  // 会出现两项 auto, 看着像"引擎没加载出来"
   const providerInEngines =
-    !isGateway || engines.some((engine) => engine.id === provider);
+    !isGateway ||
+    BUILTIN_PROVIDERS.includes(provider) ||
+    engines.some((engine) => engine.id === provider);
 
   // 音色按性别分组: kokoro 有 50+ 女声 40+ 男声, 平铺一个长列表里根本找不到男声
   const voiceGroups = [
@@ -144,7 +151,7 @@ export const TtsBar = React.memo(function TtsBar({ tts }: TtsBarProps) {
       <div
         role="group"
         aria-label="朗读控制"
-        className="pointer-events-auto mb-14 flex w-full flex-wrap items-center gap-x-2.5 gap-y-2 rounded-xl border border-border bg-surface/95 px-3 py-2 shadow-xl backdrop-blur sm:w-auto sm:max-w-xl"
+        className="pointer-events-auto mb-14 flex w-full flex-wrap items-center gap-x-2.5 gap-y-2 rounded-xl border border-border bg-surface/95 px-3 py-2 shadow-xl backdrop-blur sm:w-auto sm:max-w-4xl"
       >
         <div className="flex items-center gap-0.5">
           <IconButton
@@ -188,7 +195,7 @@ export const TtsBar = React.memo(function TtsBar({ tts }: TtsBarProps) {
         {/* 引擎: 自动 = 网关按资源自选 (自建够快 → 免费云 → 密钥云), 网关引擎按能力清单列出
             (不可用项禁用并以 title 说明原因), 自定义模板 / 系统音兜底 */}
         <Select value={provider} onValueChange={handleProviderChange}>
-          <SelectTrigger size="sm" aria-label="朗读引擎" className="w-32 min-w-0 flex-none">
+          <SelectTrigger size="sm" aria-label="朗读引擎" className="w-36 min-w-0 flex-none">
             <span className="min-w-0 flex-1 truncate text-left">
               <SelectValue />
             </span>
@@ -210,10 +217,22 @@ export const TtsBar = React.memo(function TtsBar({ tts }: TtsBarProps) {
                 <span className="truncate">{provider}</span>
               </SelectItem>
             )}
-            <SelectItem value="template">自定义模板</SelectItem>
+            {/* 与网关下发的 generic「自定义模板 (任意 HTTP 源)」区分:
+                这一项是用设置页里自己填的地址由浏览器直连, 不经网关 */}
+            <SelectItem value="template">自定义地址 (自填)</SelectItem>
             <SelectItem value="system">系统音</SelectItem>
           </SelectContent>
         </Select>
+        {/* 网关能力清单拿不到时说明一句: 否则只有「自动/自定义模板/系统音」三项,
+            看起来像引擎和音色都被删了 (实际是网关还没就绪, 恢复后会自动补回来) */}
+        {isGateway && engines.length === 0 ? (
+          <span
+            className="-ml-1 max-w-32 flex-none truncate text-xs text-amber-700 dark:text-amber-300"
+            title="朗读网关暂时不可达, 引擎与音色清单拿不到; 恢复连接后会自动出现, 也可先在设置页确认网关地址"
+          >
+            网关未连接
+          </span>
+        ) : null}
         {/* auto 的解析结果: 能力清单就绪后旁注实际选中的引擎名 */}
         {provider === "auto" && resolvedEngineName !== "" ? (
           <span
@@ -262,7 +281,7 @@ export const TtsBar = React.memo(function TtsBar({ tts }: TtsBarProps) {
                 tts.setHttpVoice(value === ENGINE_DEFAULT_VOICE_VALUE ? "" : value);
               }}
             >
-              <SelectTrigger size="sm" aria-label="音色" className="w-40 min-w-0 flex-none">
+              <SelectTrigger size="sm" aria-label="音色" className="w-44 min-w-0 flex-none">
                 <span className="min-w-0 flex-1 truncate text-left">
                   <SelectValue placeholder="音色" />
                 </span>

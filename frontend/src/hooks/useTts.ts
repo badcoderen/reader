@@ -357,7 +357,8 @@ export function useTts(options: UseTtsOptions): UseTtsResult {
         })),
       );
     },
-    [multiRole, provider, gatewayVoices, httpVoice, resolvedEngine],
+    // gatewayVoices 不进依赖: 队列只按「当前设置」建, 音色清单刷新不该重建队列
+    [multiRole, provider, httpVoice, resolvedEngine],
   );
 
   const [status, setStatus] = useState<TtsStatus>("idle");
@@ -691,6 +692,30 @@ export function useTts(options: UseTtsOptions): UseTtsResult {
     playRef.current = playFrom;
   }, [playFrom]);
 
+  /**
+   * 按当前设置重建播放队列, 并尽量停在原来那一段 (按段落 key 对齐)。
+   * 片段的音色是在建队列时绑定的 (`item.voice`), 所以换音色/换引擎/切换多角色都必须重建队列;
+   * 只重播旧队列的话, 念的还是旧音色 —— 用户看到的就是「选哪个音色都还是原来那个声音」。
+   */
+  const rebuildQueue = useCallback((): boolean => {
+    const queue = buildRoleQueue(optionsRef.current.items);
+    if (queue.length === 0) {
+      return false;
+    }
+    const currentKey = queueRef.current[cursorRef.current]?.key;
+    queueRef.current = queue;
+    const found =
+      currentKey === undefined ? -1 : queue.findIndex((item) => item.key === currentKey);
+    cursorRef.current = found >= 0 ? found : Math.min(cursorRef.current, queue.length - 1);
+    return true;
+  }, [buildRoleQueue]);
+
+  /** 转发口: 下面的重念 effect 不该依赖回调本身 (网关清单刷新会重建回调, 那会平白打断朗读) */
+  const rebuildQueueRef = useRef(rebuildQueue);
+  useEffect(() => {
+    rebuildQueueRef.current = rebuildQueue;
+  }, [rebuildQueue]);
+
   const start = useCallback(() => {
     if (!supported) {
       toast.info("当前浏览器不支持语音朗读");
@@ -810,12 +835,16 @@ export function useTts(options: UseTtsOptions): UseTtsResult {
   }, [chapterIndex, items, playFrom, stop]);
 
   // 音源/语音切换立刻生效: 用新配置重念当前段 (速度改动只对下一段生效, 免得连点步进器一直从头念)
+  // 先重建队列再重念: 片段的音色绑在队列项上, 不重建等于用旧音色把同一段再念一遍
   useEffect(() => {
     if (statusRef.current !== "playing" || queueRef.current.length === 0) {
       return;
     }
-    playFrom(cursorRef.current, true);
-  }, [provider, voiceURI, httpVoice, httpUrl, gatewayUrl, playFrom]);
+    if (!rebuildQueueRef.current()) {
+      return;
+    }
+    playRef.current(cursorRef.current, true);
+  }, [provider, voiceURI, httpVoice, httpUrl, gatewayUrl, multiRole, resolvedEngine]);
 
   /**
    * 语速(网关/模板音源): 语速是合成参数, 改了就得以新参数重合成当前段才听得到;
