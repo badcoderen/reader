@@ -98,6 +98,36 @@ python3 tts-gateway.py        # 默认 :9912, 配置 ~/.local/share/tts-gateway-
 - 前端「设置 → 阅读偏好 → TTS」网关地址填 `http://<运行网关的机器IP>:9912`(无反代时直连); 若配了反代也可留空走同源 `/tts-gateway`
 - 不装网关: 朗读自动降级为浏览器系统语音
 
+**语速**(`/tts?...&rate=1.25`): 倍率交给合成端做 prosody 变速, 比播放端 `playbackRate`
+拉伸干净(不变调、无金属音)。目前只有 `edge` 在合成端支持, 其他引擎忽略该参数。
+
+**容器部署**(NAS 上的推荐姿势, 与 compose 同网络):
+
+```dockerfile
+FROM python:3.11-slim
+RUN pip install --no-cache-dir edge-tts==7.4.1
+RUN mkdir -p /root/.local/share          # 首启要写配置文件, 目录缺了会起不来
+COPY tts-gateway.py /app/server.py
+CMD ["python3", "-u", "/app/server.py"]
+```
+
+nginx 侧按同源反代(前端 `ttsGatewayUrl` 留空即走这里), 注意要用变量 + Docker 内置
+DNS, 否则网关没起来时 nginx 会因解析失败一起挂:
+
+```nginx
+resolver 127.0.0.11 valid=10s ipv6=off;
+set $tts_gateway tts-gateway;
+location /tts-gateway/ {
+    rewrite ^/tts-gateway/(.*)$ /$1 break;
+    proxy_pass http://$tts_gateway:9912;
+    proxy_buffering off;        # 音频边合成边回, 别攒满再发
+    proxy_read_timeout 300s;
+}
+```
+
+**长段落**: 前端按 200 字把长段切块再逐块合成(网关单次请求有 500 字截断,
+整段发过去会静默丢掉后半段)。切块后高亮仍停在原段落, 靠预取衔接, 听感是连续的。
+
 ### 词典(选中查词)
 
 镜像默认内置离线词典(构建期下载 ECDICT 英汉 + 新华字典字词/成语, MIT),

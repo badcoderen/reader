@@ -9,7 +9,7 @@
   GET  /health
   GET  /engines            → {gpu, auto, engines:[{id,name,kind,available,reason,gpu,rtf?,setup}]}
   GET  /voices?engine=<id> → [{id,name,gender?}]
-  GET  /tts?text=&voice=&engine=<id|auto> → 音频字节
+  GET  /tts?text=&voice=&engine=<id|auto>&rate=<倍率> → 音频字节 (rate 仅 edge 在合成端生效, 缺省 1.0)
   GET  /config             → 掩码配置视图 {sections:{...masked}, endpoints:{...}}
   POST /config             → body {section:{field:str}} 合并落盘 (空串=清除), 回掩码视图
   POST /test               → body {engine, voice?} 真实合成一段, 回 {ok, ms, error?}
@@ -241,17 +241,49 @@ def edge_ok() -> bool:
     return _edge_import_ok
 
 
-def synth_edge(text: str, voice: str) -> tuple[bytes, str]:
+def synth_edge(text: str, voice: str, rate: float = 1.0) -> tuple[bytes, str]:
+    """edge-tts 合成。
+
+    rate 是倍率 (1.0 = 原速), 转成 prosody 百分比交给合成端变速 —— 比播放端
+    playbackRate 拉伸干净, 不变调也不出金属音. 微软这个免费端点偶发 503(瞬时限流),
+    退避重试三次基本都能过.
+    """
     import edge_tts
 
-    async def run() -> bytes:
+    percent = max(-50, min(100, int(round((rate - 1.0) * 100))))
+    prosody = f"{percent:+d}%"
+
+    async def once() -> bytes:
         chunks: list[bytes] = []
-        async for c in edge_tts.Communicate(text, voice).stream():
+        async for c in edge_tts.Communicate(text, voice, rate=prosody).stream():
             if c["type"] == "audio":
                 chunks.append(c["data"])
         return b"".join(chunks)
 
+    async def run() -> bytes:
+        last: Exception | None = None
+        for attempt in range(3):
+            try:
+                audio = await once()
+                if audio:
+                    return audio
+                last = RuntimeError("合成结果为空")
+            except Exception as exc:  # noqa: BLE001 - 退避后重试, 最后一次抛出
+                last = exc
+            if attempt < 2:
+                await asyncio.sleep(1.2 * (2**attempt))
+        raise last if last is not None else RuntimeError("edge 合成失败")
+
     return asyncio.run(run()), "audio/mpeg"
+
+
+def parse_rate(raw: str) -> float:
+    """前端倍率字符串 → 浮点; 脏值一律当 1.0, 范围收敛到 0.5~2.0."""
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return 1.0
+    return max(0.5, min(2.0, value))
 
 
 def _tencent_sign(payload: str, date: str, timestamp: int) -> dict:
@@ -575,8 +607,13 @@ class Handler(BaseHTTPRequestHandler):
             if engine is None:
                 self._send(404, b"unknown engine", "text/plain")
                 return
+            rate = parse_rate((qs.get("rate") or ["1"])[0])
             try:
-                audio, ctype = engine["synth"](text, voice)
+                # 语速只有 edge 在合成端支持 (prosody); 其他引擎保持原签名不动
+                if engine_id == "edge":
+                    audio, ctype = synth_edge(text, voice, rate)
+                else:
+                    audio, ctype = engine["synth"](text, voice)
             except Exception as exc:  # noqa: BLE001
                 self._send(502, f"{engine_id}: {exc}".encode()[:400], "text/plain")
                 return
