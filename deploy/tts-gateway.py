@@ -555,7 +555,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            # 客户端在音频合成回来之前就断开(切段/关页/重新起读很常见):
+            # 属于正常取消, 不该打整段 traceback 把日志刷满
+            pass
 
     def _send_json(self, obj: dict | list, code: int = 200) -> None:
         self._send(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json")
