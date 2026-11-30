@@ -772,6 +772,106 @@ pub async fn fetch_get(
     fetch(url, headers, timeout_secs, "GET", None, None, None).await
 }
 
+/// 远程书源包大小上限（书源集合 JSON；当前全网最大的合集约 10MB 量级）
+const REMOTE_SOURCE_MAX_BYTES: usize = 64 * 1024 * 1024;
+/// 远程书源包跳转次数上限（分发站一般只跳一次）
+const REMOTE_SOURCE_MAX_HOPS: usize = 8;
+/// 远程书源包整体超时：合集动辄 9MB，15s 在慢速链路上必失败
+const REMOTE_SOURCE_TIMEOUT_SECS: u64 = 90;
+
+/// jsDelivr 家族 host → 国内可达镜像的 host 改写。
+///
+/// 分发站（`yckceo.com/yuedu/shuyuans/json/id/*.json` 等）本身只是 30x 跳板，
+/// 真身放在 jsDelivr 的 GitHub 加速路径上。国内直连 jsDelivr 的典型症状是
+/// **响应头秒回、body 传不完**（TLS 正常，大文件被限速到几 KB/s），9MB 的合集
+/// 因此永远抓不完，用户看到的就是「远程书源链接错误」。
+/// 镜像的路径格式与 jsDelivr 完全一致，只换 host 即可。
+fn jsdelivr_mirror(url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if host != "jsdelivr.net" && !host.ends_with(".jsdelivr.net") {
+        return None;
+    }
+    let mirror = std::env::var("READER_JSDELIVR_MIRROR")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "jsd.onmicrosoft.cn".to_string());
+    if host.eq_ignore_ascii_case(&mirror) {
+        return None;
+    }
+    let mut next = parsed;
+    next.set_host(Some(&mirror)).ok()?;
+    Some(next.to_string())
+}
+
+/// 抓远程书源包（导入书源用）：手动逐跳跟随跳转，命中 jsDelivr 时改走镜像。
+///
+/// 与 [`fetch`] 的区别：
+/// - 关闭自动重定向，自己跟——这样每一跳都能改写 host（自动跟随时 302 一出就直奔 jsDelivr 卡死）；
+/// - 每跳都做 SSRF 校验（与 [`fetch`] 同一套 `validate_source_target`）；
+/// - 超时放宽到 90s 并按 64MB 上限流式读取，避免超大合集把内存吃满。
+pub async fn fetch_remote_source_text(url: &str) -> Result<String> {
+    use futures::StreamExt;
+
+    let client = http_client_builder(
+        REMOTE_SOURCE_TIMEOUT_SECS,
+        reqwest::redirect::Policy::none(),
+    )?;
+    // 入口即 jsDelivr（用户直接粘镜像前的地址）时先行改写
+    let mut current = jsdelivr_mirror(url).unwrap_or_else(|| url.to_string());
+    for _hop in 0..=REMOTE_SOURCE_MAX_HOPS {
+        validate_source_target(&current).await?;
+        let resp = client
+            .get(&current)
+            .send()
+            .await
+            .map_err(|e| anyhow!("抓取远程书源失败（{current}）: {e}"))?;
+        let status = resp.status();
+        if status.is_redirection() {
+            let location = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| anyhow!("跳转缺少 Location（{current}）"))?;
+            // 相对跳转要按当前 URL 解析
+            let next = reqwest::Url::parse(&current)
+                .and_then(|base| base.join(location))
+                .map_err(|e| anyhow!("跳转地址非法（{location}）: {e}"))?
+                .to_string();
+            tracing::debug!("远程书源跳转 {current} -> {next}");
+            current = jsdelivr_mirror(&next).unwrap_or(next);
+            continue;
+        }
+        if !status.is_success() {
+            return Err(anyhow!(
+                "远程书源返回 HTTP {}（{current}）",
+                status.as_u16()
+            ));
+        }
+        if let Some(len) = resp.content_length() {
+            if len as usize > REMOTE_SOURCE_MAX_BYTES {
+                return Err(anyhow!("远程书源文件过大（{len} 字节）"));
+            }
+        }
+        let mut buf: Vec<u8> = Vec::with_capacity(
+            resp.content_length()
+                .unwrap_or(0)
+                .min(REMOTE_SOURCE_MAX_BYTES as u64) as usize,
+        );
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| anyhow!("读取远程书源失败（{current}）: {e}"))?;
+            if buf.len() + chunk.len() > REMOTE_SOURCE_MAX_BYTES {
+                return Err(anyhow!("远程书源文件超过 64MB 上限（{current}）"));
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        return Ok(decode_bytes(&buf, None));
+    }
+    Err(anyhow!("远程书源跳转次数过多（{url}）"))
+}
+
 /// 图片代理抓取（GAP #88/125）：二进制安全 + 限流下载 + SSRF 防护
 ///
 /// - 自动附加书源登录态（cookie + 记录的 UA，按用户命名空间）与 Referer（防盗链绕过）
@@ -2517,6 +2617,34 @@ fn merge_login_header(headers: &mut HashMap<String, String>, login_header: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 远程书源包：jsDelivr 家族必须改投镜像（国内直连 body 传不完），其余 host 原样
+    #[test]
+    fn jsdelivr_urls_are_rewritten_to_mirror() {
+        let cases = [
+            "https://gcore.jsdelivr.net/gh/mumuceo/file01/202611/x.json",
+            "https://cdn.jsdelivr.net/gh/mumuceo/file01/202611/x.json",
+            "https://fastly.jsdelivr.net/npm/pkg@1.0.0/dist/index.json",
+        ];
+        for url in cases {
+            let rewritten = jsdelivr_mirror(url).expect("jsDelivr 地址必须改写");
+            assert!(
+                !rewritten.contains("jsdelivr.net"),
+                "{url} 改写后仍是 jsDelivr: {rewritten}"
+            );
+            // 只换 host：路径/查询一字不改，镜像才认
+            let before = reqwest::Url::parse(url).expect("解析");
+            let after = reqwest::Url::parse(&rewritten).expect("解析");
+            assert_eq!(before.path(), after.path(), "{url} 路径被改动");
+        }
+        // 非 jsDelivr：一个字都不改（不能把普通书源地址乱改）
+        for url in [
+            "https://www.yckceo.com/yuedu/shuyuans/json/id/1352.json",
+            "https://example.com/a.json",
+        ] {
+            assert!(jsdelivr_mirror(url).is_none(), "{url} 不该被改写");
+        }
+    }
 
     /// 限流印章（Max-Age 很短的 Set-Cookie）不许回存成登录态：cookie 表没有过期列，
     /// 存进去就永久携带，源会被自己的节流 cookie 锁死（bqg.info 的 ss_search_delay 事故）。

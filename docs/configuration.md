@@ -57,6 +57,9 @@ compose 默认挂 `deploy/storage/`(容器内 `/storage/storage`), 内含:
 | `READER_DICT_DIR` | /app/dict | 离线词典原始数据目录(ecdict.csv / word.json / ci.json / idiom.json) |
 | `READER_CAMOUFOX_URL` | - | 外置 camoufox 服务地址; 缺省容器内自 spawn |
 | `READER_BROWSER_FIRST` | 1 | 抓取优先经浏览器反检测; 0 恢复直连优先(compose 默认 0) |
+| `READER_JSDELIVR_MIRROR` | jsd.onmicrosoft.cn | 导入远程书源时 jsDelivr 域名的镜像 host(路径格式与 jsDelivr 一致) |
+
+**导入远程书源为什么要镜像**: `yckceo.com/yuedu/shuyuans/json/id/*.json` 这类分发站自身只是 302 跳板, 真身放在 jsDelivr 的 `gcore/cdn/fastly.jsdelivr.net/gh/...`。国内直连 jsDelivr 是「响应头秒回、body 传不完」(大文件被限速到几 KB/s), 9MB 的合集在旧版 15s 超时内必然失败, 现象就是「远程书源链接错误」。现在导入走专用通路: 关闭自动跳转、自己逐跳跟并做 SSRF 校验, 一旦命中 jsDelivr 家族就改投镜像 host, 超时放宽到 90s、上限 64MB。镜像不可用时可用 `READER_JSDELIVR_MIRROR` 换成别的同格式镜像(如 `jsd.cdn.zzko.cn`)。
 
 **运行时可调(无需重启/重建)**: 设置页「搜索 → 单源搜索超时」(3-60s, 即时保存, 随每次搜索请求下发)。
 

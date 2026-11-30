@@ -317,8 +317,18 @@ pub fn router(config: crate::AppConfig, storage: Storage) -> axum::Router {
             "/reader3/getBookSource",
             get(get_book_source).post(get_book_source),
         )
-        .route("/reader3/saveBookSource", post(save_book_source))
-        .route("/reader3/saveBookSources", post(save_book_sources))
+        // 书源批量保存要放宽请求体上限：一份合集常 9MB 上下(870 条, 带 exploreUrl 的 JS 规则),
+        // axum 默认 2MB 会直接 413——远程导入已经抓下来了, 却卡在最后一步保存
+        .route(
+            "/reader3/saveBookSource",
+            post(save_book_source)
+                .layer(axum::extract::DefaultBodyLimit::max(upload_limit)),
+        )
+        .route(
+            "/reader3/saveBookSources",
+            post(save_book_sources)
+                .layer(axum::extract::DefaultBodyLimit::max(upload_limit)),
+        )
         .route("/reader3/deleteBookSource", post(delete_book_source))
         .route("/reader3/deleteBookSources", post(delete_book_sources))
         .route(
@@ -1264,18 +1274,17 @@ async fn save_from_remote_source(
     if url.is_empty() {
         return Json(ReturnData::err("请输入远程书源链接"));
     }
-    let headers_map: HashMap<String, String> = HashMap::new();
-    let resp = match crate::service::crawler::fetch(&url, &headers_map, 15, "GET", None, None, None)
-        .await
-    {
-        Ok(r) => r,
+    // 分发站普遍 302 到 jsDelivr，而国内直连 jsDelivr 大文件传不完：
+    // 走专用抓取（手动跟跳 + 镜像改写 + 90s 超时），否则 9MB 合集必然「链接错误」
+    let text = match crate::service::crawler::fetch_remote_source_text(&url).await {
+        Ok(t) => t,
         Err(e) => {
-            tracing::error!("saveFromRemoteSource 抓取失败 [{url}]: {e}");
-            return Json(ReturnData::err("远程书源链接错误"));
+            tracing::error!("saveFromRemoteSource 抓取失败 [{url}]: {e:#}");
+            return Json(ReturnData::err("远程书源链接抓取失败, 请确认链接可直接访问"));
         }
     };
     // 校验：必须是书源数组（每项含 bookSourceUrl）
-    let json: serde_json::Value = match serde_json::from_str(&resp.body) {
+    let json: serde_json::Value = match serde_json::from_str(&text) {
         Ok(v) => v,
         Err(_) => return Json(ReturnData::err("书源数据格式错误")),
     };

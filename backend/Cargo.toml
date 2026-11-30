@@ -21,7 +21,10 @@ sqlx = { version = "0.7", features = ["runtime-tokio-rustls", "sqlite", "macros"
 mongodb = "3.8"
 
 # HTTP 客户端（书源抓取）
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http3", "json", "gzip", "brotli", "deflate", "cookies", "stream"] }
+# http2 必开：default-features=false 时它不在默认集合里，而 CDN（jsDelivr 等）对
+# HTTP/1.1 明文大文件限速——实测 9MB 书源包 h1 跑 17s 只到 4.7MB、h2 0.6s 传完，
+# 缺了它「导入远程书源」这类大文件下载必然超时。
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "http3", "json", "gzip", "brotli", "deflate", "cookies", "stream"] }
 
 # 序列化/配置
 serde = { version = "1", features = ["derive"] }
