@@ -16,7 +16,13 @@ import {
   type GatewayStatus,
   type GatewayVoice,
 } from "@/services/httptts";
-import { analyzeChapter, assignRoleTypes, mergeAdjacent, voiceForSegment } from "@/lib/ttsRoles";
+import {
+  analyzeChapter,
+  assignRoleTypes,
+  mergeAdjacent,
+  voiceFitsEngine,
+  voiceForSegment,
+} from "@/lib/ttsRoles";
 import { useSettingsStore, type TtsProvider } from "@/stores/settings-store";
 
 /** 朗读状态: idle = 没在朗读 (顶栏图标据此显示激活态, TtsBar 据此决定是否出现) */
@@ -239,8 +245,9 @@ function pickVoice(uri: string): SpeechSynthesisVoice | null {
   return list.find((voice) => voice.lang.toLowerCase().startsWith("zh")) ?? null;
 }
 
-/** 系统语音列表: getVoices 首次调用常是空的, 得等 voiceschanged 再收一次 */
-function useVoices(supported: boolean): SpeechSynthesisVoice[] {
+/** 系统语音列表: getVoices 首次调用常是空的, 得等 voiceschanged 再收一次
+ *  (导出给设置页的系统音色下拉复用, 与阅读器内同一份排序与过滤口径) */
+export function useVoices(supported: boolean): SpeechSynthesisVoice[] {
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
 
   useEffect(() => {
@@ -449,10 +456,12 @@ export function useTts(options: UseTtsOptions): UseTtsResult {
     [queryClient],
   );
 
-  /** 合成用音色: 显式音色 > 引擎默认映射 > 音色清单缓存首个非空项 > 空串 (网关自会兜底默认) */
+  /** 合成用音色: 显式音色 > 引擎默认映射 > 音色清单缓存首个非空项 > 空串 (网关自会兜底默认)
+   *  显式音色必须与当前引擎同一命名空间: 换过引擎后残留的旧音色(edge 名配 kokoro)发过去
+   *  只会被网关兜底成同一个默认音色, 听起来像「怎么改都没变化」, 不如直接当没选。 */
   const resolveSynthVoice = useCallback(
     (engine: string, storedVoice: string): string => {
-      if (storedVoice !== "") {
+      if (storedVoice !== "" && voiceFitsEngine(engine, storedVoice)) {
         return storedVoice;
       }
       const mapped = DEFAULT_GATEWAY_VOICE[engine];

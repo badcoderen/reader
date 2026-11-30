@@ -13,7 +13,7 @@ import {
   SettingRow,
   toast,
 } from "@/components/ui";
-import { DEFAULT_TYPE_VOICES, ROLE_TYPES, ROLE_TYPE_LABEL } from "@/lib/ttsRoles";
+import { ROLE_TYPES, ROLE_TYPE_LABEL, voiceFitsEngine } from "@/lib/ttsRoles";
 import {
   EMPTY_GATEWAY_VOICES,
   fetchGatewayTtsAudioUrl,
@@ -58,9 +58,14 @@ export function TtsRoleVoicesCard() {
   const canPreview = !(provider === "system" || (provider === "auto" && engine === ""));
   const characters = Object.keys(roleTypes).sort((a, b) => a.localeCompare(b, "zh-Hans"));
 
+  // 空音色 / 跨引擎残留都按「跟随全局」处理: 网关只认当前引擎的音色名,
+  // 传个不存在的名字会被兜底成默认音色, 试听听起来就和显示的不是一个东西
+  const resolvePreviewVoice = (voice: string): string =>
+    voice !== "" ? voice : voiceFitsEngine(engine, httpVoice) ? httpVoice : "";
+
   const preview = (voice: string) => {
     const text = "这是一句试听, 确认一下这个角色的音色。";
-    const resolved = voice === "" ? httpVoice : voice;
+    const resolved = resolvePreviewVoice(voice);
     const done = (): void => setPreviewing(null);
     setPreviewing(resolved);
     const attach = (url: string): void => {
@@ -87,7 +92,11 @@ export function TtsRoleVoicesCard() {
   };
 
   const voicePicker = (value: string, onPick: (voice: string) => void, label: string) => (
-    <Select value={value === "" ? ENGINE_DEFAULT : value} onValueChange={(next) => onPick(next === ENGINE_DEFAULT ? "" : next)}>
+    <Select
+      value={value === "" ? ENGINE_DEFAULT : value}
+      onValueChange={(next) => onPick(next === ENGINE_DEFAULT ? "" : next)}
+      disabled={!canPreview}
+    >
       <SelectTrigger size="sm" aria-label={label} className="w-44 min-w-0">
         <span className="min-w-0 flex-1 truncate text-left" title={value === "" ? undefined : value}>
           <SelectValue placeholder="音色" />
@@ -115,7 +124,7 @@ export function TtsRoleVoicesCard() {
   return (
     <SettingCard
       title="角色音色"
-      desc={`先给角色类型配好音色(一次配完); 朗读时识别出的角色会自动归入某类型并使用它的音色。当前引擎: ${engine || "系统音"} · 共 ${voices.length} 个中文音色`}
+      desc={`先给角色类型配好音色(一次配完); 朗读时识别出的角色会自动归入某类型并使用它的音色。未配置的类型跟随全局音色(在「朗读与音色」卡里改)。当前引擎: ${engine || "系统音"} · 共 ${voices.length} 个中文音色`}
     >
       <SettingRow
         label="角色朗读"
@@ -124,7 +133,7 @@ export function TtsRoleVoicesCard() {
             ? canPreview
               ? "已开启: 对白按角色类型切换音色"
               : "已开启: 当前音源(系统音)无法指定音色, 仅在网关/模板音源生效"
-            : "关闭时全部用上面选定的音色朗读"
+            : "关闭时全部用「朗读与音色」卡里选定的音色朗读"
         }
       >
         <Button
@@ -138,9 +147,13 @@ export function TtsRoleVoicesCard() {
 
       {/* ① 类型 → 音色: 固定这些行, 不必等识别出角色 */}
       {ROLE_TYPES.map((type) => {
-        // 三态: undefined = 未配置(展示内置默认) / "" = 显式跟随全局 / 具体 id = 用户选的音色
+        // 三态: undefined = 未配置(跟随全局) / "" = 显式跟随全局 / 具体 id = 用户选的音色。
+        // 另一个来源是存量数据: 老版本的默认值是 edge 名(zh-CN-*), 换到 kokoro 后这些名字
+        // 网关根本不认(会兜底成同一个音色), 所以一律按「跟随全局」展示, 免得界面显示一个
+        // 改了也不生效的名字 —— 用户会以为设置坏了。
         const configured = typeVoices[type.id];
-        const voice = configured === undefined ? (DEFAULT_TYPE_VOICES[type.id] ?? "") : configured;
+        const stale = configured !== undefined && configured !== "" && !voiceFitsEngine(engine, configured);
+        const voice = configured === undefined || stale ? "" : configured;
         return (
           <SettingRow
             key={type.id}
@@ -159,7 +172,7 @@ export function TtsRoleVoicesCard() {
                 aria-label={`试听 ${type.label}`}
                 tooltip={canPreview ? "试听" : "系统音源无法试听"}
                 disabled={!canPreview || previewing !== null}
-                loading={previewing === (voice === "" ? httpVoice : voice)}
+                loading={previewing !== null && previewing === resolvePreviewVoice(voice)}
                 onClick={() => preview(voice)}
               >
                 <Play aria-hidden />

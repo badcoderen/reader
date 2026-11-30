@@ -294,6 +294,31 @@ export function voiceFitsEngine(engine: string, voice: string): boolean {
   return true;
 }
 
+/**
+ * 音色性别归类: 下拉分组用。
+ * 网关对 kokoro 下发的名字是「女声 001 / 男声 009」, edge 是中文别名, 有的引擎直接给 gender;
+ * 三条线索都认, 认不出归 other —— 60 多个女声平铺在一个下拉里根本挑不动, 分组才找得到男声。
+ */
+export function voiceGender(voice: {
+  id: string;
+  name: string;
+  gender?: string;
+}): "female" | "male" | "other" {
+  if (voice.gender === "female") {
+    return "female";
+  }
+  if (voice.gender === "male") {
+    return "male";
+  }
+  if (voice.id.startsWith("zf_") || voice.name.includes("女")) {
+    return "female";
+  }
+  if (voice.id.startsWith("zm_") || voice.name.includes("男")) {
+    return "male";
+  }
+  return "other";
+}
+
 /** 片段 → 实际音色: 角色 → 类型 → 类型音色; 旁白或未配置时回落全局音色 */
 export function voiceForSegment(
   segment: TtsSegment,

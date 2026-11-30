@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const { KOKORO_TYPE_VOICES, voiceFitsEngine, voiceForSegment } = await import("./ttsRoles.ts");
+const { KOKORO_TYPE_VOICES, voiceFitsEngine, voiceGender, voiceForSegment } = await import(
+  "./ttsRoles.ts"
+);
 
 test("voiceFitsEngine: 音色命名空间按引擎区分", () => {
   // kokoro 只认音色库里的 zf_/zm_ 编号
@@ -24,6 +26,20 @@ const seg = (speaker: string) => ({
   text: "你来了。",
   speaker,
   confidence: 1,
+});
+
+test("voiceGender: 下拉分组按 gender / id 前缀 / 中文名三级判断", () => {
+  // 网关对 kokoro 直接给 gender, 优先用它
+  assert.equal(voiceGender({ id: "zf_001", name: "女声 001", gender: "female" }), "female");
+  assert.equal(voiceGender({ id: "zm_009", name: "男声 009", gender: "male" }), "male");
+  // 没有 gender 时按 id 前缀
+  assert.equal(voiceGender({ id: "zf_003", name: "未知" }), "female");
+  assert.equal(voiceGender({ id: "zm_020", name: "未知" }), "male");
+  // edge 的中文别名
+  assert.equal(voiceGender({ id: "zh-CN-XiaoxiaoNeural", name: "晓晓 · 女 · 暖" }), "female");
+  assert.equal(voiceGender({ id: "zh-CN-YunxiNeural", name: "云希 · 男 · 叙述" }), "male");
+  // 认不出的归 other, 不会被误塞进女声组
+  assert.equal(voiceGender({ id: "101050", name: "智瑜" }), "other");
 });
 
 const roleTypes = { 林雷: "youngMale" };

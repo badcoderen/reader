@@ -8,7 +8,10 @@ import {
   Input,
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
+  SelectSeparator,
   SelectTrigger,
   SelectValue,
   Switch,
@@ -16,7 +19,7 @@ import {
 } from "@/components/ui";
 import type { UseTtsResult } from "@/hooks/useTts";
 import { DEFAULT_GATEWAY_VOICE, HTTP_TTS_VOICE_PRESETS } from "@/services/httptts";
-import { voiceFitsEngine } from "@/lib/ttsRoles";
+import { voiceFitsEngine, voiceGender } from "@/lib/ttsRoles";
 import { TTS_RATE_RANGE } from "@/stores/settings-store";
 
 export interface TtsBarProps {
@@ -74,6 +77,13 @@ export const TtsBar = React.memo(function TtsBar({ tts }: TtsBarProps) {
   // 已选引擎不在能力清单里 (网关暂不可达/引擎下线): 补一项, 触发器才不至于空白
   const providerInEngines =
     !isGateway || engines.some((engine) => engine.id === provider);
+
+  // 音色按性别分组: kokoro 有 50+ 女声 40+ 男声, 平铺一个长列表里根本找不到男声
+  const voiceGroups = [
+    { id: "female", label: "女声", items: gatewayVoices.filter((v) => v.id !== "" && voiceGender(v) === "female") },
+    { id: "male", label: "男声", items: gatewayVoices.filter((v) => v.id !== "" && voiceGender(v) === "male") },
+    { id: "other", label: "其他", items: gatewayVoices.filter((v) => v.id !== "" && voiceGender(v) === "other") },
+  ].filter((group) => group.items.length > 0);
 
   const handleProviderChange = (value: string): void => {
     if (value === provider) {
@@ -264,13 +274,17 @@ export const TtsBar = React.memo(function TtsBar({ tts }: TtsBarProps) {
                     <span className="ml-1.5 text-xs text-muted-foreground">{engineDefaultVoice}</span>
                   ) : null}
                 </SelectItem>
-                {gatewayVoices
-                  .filter((voice) => voice.id !== "")
-                  .map((voice) => (
-                    <SelectItem key={voice.id} value={voice.id}>
-                      <span className="truncate">{voice.name}</span>
-                    </SelectItem>
-                  ))}
+                {voiceGroups.map((group) => (
+                  <SelectGroup key={group.id}>
+                    <SelectSeparator />
+                    <SelectLabel>{group.label}</SelectLabel>
+                    {group.items.map((voice) => (
+                      <SelectItem key={voice.id} value={voice.id} title={voice.id}>
+                        <span className="truncate">{voice.name}</span>
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                ))}
                 {voiceInGateway ? null : (
                   <SelectItem value={tts.httpVoice}>
                     <span className="truncate">{tts.httpVoice}</span>

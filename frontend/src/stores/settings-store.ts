@@ -1,5 +1,4 @@
 import { create } from "zustand";
-import { DEFAULT_TYPE_VOICES } from "@/lib/ttsRoles";
 import { createJSONStorage, persist } from "zustand/middleware";
 
 export type ThemeMode =
@@ -137,7 +136,10 @@ export const defaultSettings: SettingsData = {
   ttsAutoNext: true,
   ttsMultiRole: false,
   ttsRoleTypes: {},
-  ttsTypeVoices: { ...DEFAULT_TYPE_VOICES },
+  // 默认留空 = 各类型跟随全局音色, 朗读时按当前引擎取内置默认(见 voiceForSegment)。
+  // 以前这里预填了 edge 音色名: 换到 kokoro 后全变成不认识的 id, 网关统一兜底成同一个
+  // 女声, 用户在设置里改半天也不生效 —— 默认值不该绑定某个引擎。
+  ttsTypeVoices: {},
   preheatOnChapterEnd: false,
   preheatOnAdd: true,
   searchTimeout: 15,
