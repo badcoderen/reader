@@ -490,6 +490,9 @@ export default function ReaderPage() {
     resetKey: bookUrl,
     onNextChapter: handleNextChapter,
     onStopAutoScroll: handleAutoScrollStop,
+    // 锁屏媒体会话显示「书名 · 章节名」
+    mediaTitle: book?.name,
+    mediaArtist: chapter?.title,
   });
 
   // 自动滚动与朗读互斥: 打开自动滚动先停朗读 (反向由 useTts 起播时关掉自动滚动)

@@ -4,6 +4,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "@/components/ui";
 import type { ReaderParagraph } from "@/hooks/useChapterContent";
 import {
+  bindMediaActions,
+  markPlaybackSession,
+  parkAudio,
+  takeIdleAudio,
+  updateMediaMetadata,
+  updateMediaPosition,
+  updatePlaybackState,
+} from "@/lib/ttsAudio";
+import {
   DEFAULT_GATEWAY_VOICE,
   EMPTY_GATEWAY_VOICES,
   TTS_GATEWAY_STATUS_QUERY_KEY,
@@ -122,6 +131,10 @@ export interface UseTtsOptions {
   onNextChapter: () => void;
   /** 与自动滚动互斥: 起播时关掉自动滚动 */
   onStopAutoScroll: () => void;
+  /** 锁屏媒体会话显示的标题 (缺省用 document.title) */
+  mediaTitle?: string;
+  /** 锁屏媒体会话显示的副标题 (章节名) */
+  mediaArtist?: string;
 }
 
 export interface UseTtsResult {
@@ -279,7 +292,7 @@ export function useVoices(supported: boolean): SpeechSynthesisVoice[] {
  * 开关决定自动切章还是停下提示. 引擎全程读 ref (章节数据/回调/游标), 换章与滚动都不会重挂它.
  */
 export function useTts(options: UseTtsOptions): UseTtsResult {
-  const { items, containerRef, chapterIndex, resetKey } = options;
+  const { items, containerRef, chapterIndex, resetKey, mediaTitle, mediaArtist } = options;
   const supported = typeof window !== "undefined" && "speechSynthesis" in window;
   const voices = useVoices(supported);
 
@@ -383,25 +396,27 @@ export function useTts(options: UseTtsOptions): UseTtsResult {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   /** audioRef 持有的 objectURL: 播完/作废时释放 */
   const audioUrlRef = useRef<string | null>(null);
-  /** 当前段播放中预取的下一段音频 */
+  /** 播放中预取的下一段音频 */
   const prefetchRef = useRef<PrefetchEntry | null>(null);
   /** 「回退系统音」提示一次播放会话只弹一遍 (start/stop 清零) */
   const fallbackNotifiedRef = useRef(false);
   /** playFrom 的转发口: 异步回调里推进用, 避开自引用闭包 */
   const playRef = useRef<(cursor: number, interrupt?: boolean) => void>(() => {});
+  /** 锁屏/后台 play() 被拒时挂起, 回前台再续 (不能回退系统音: 系统音锁屏必断) */
+  const pendingPlayRef = useRef<{ generation: number } | null>(null);
+  /** 看门狗: 连续几次 tick 发现音频已播完却没推进 (锁屏后 onended 会被节流) */
+  const stuckTicksRef = useRef(0);
 
   const applyStatus = useCallback((next: TtsStatus) => {
     statusRef.current = next;
     setStatus(next);
   }, []);
 
-  /** 释放当前 Audio 与它的 objectURL */
+  /** 释放当前 Audio 与它的 objectURL (元素回到池里, 不销毁: 池元素必须常驻 DOM) */
   const releaseAudio = useCallback(() => {
     const audio = audioRef.current;
     if (audio !== null) {
-      audio.onended = null;
-      audio.onerror = null;
-      audio.pause();
+      parkAudio(audio);
       audioRef.current = null;
     }
     if (audioUrlRef.current !== null) {
@@ -422,6 +437,8 @@ export function useTts(options: UseTtsOptions): UseTtsResult {
   const stop = useCallback(() => {
     generationRef.current += 1;
     utteranceRef.current = null;
+    pendingPlayRef.current = null;
+    stuckTicksRef.current = 0;
     if (supported) {
       window.speechSynthesis.cancel();
     }
@@ -595,9 +612,11 @@ export function useTts(options: UseTtsOptions): UseTtsResult {
             URL.revokeObjectURL(objectUrl);
             return;
           }
-          const audio = new Audio(objectUrl);
+          // 池化 + 常驻 DOM: iOS 锁屏后不会把挂在文档里的播放元素当无主资源回收
+          const audio = takeIdleAudio(audioRef.current);
           audioRef.current = audio;
           audioUrlRef.current = objectUrl;
+          audio.src = objectUrl;
           audio.onended = () => {
             if (generation !== generationRef.current) {
               return;
@@ -612,18 +631,38 @@ export function useTts(options: UseTtsOptions): UseTtsResult {
             releaseAudio();
             fallbackToSystem(item, generation);
           };
+          // 锁屏进度条 (timeupdate 约 4Hz, 足够)
+          audio.ontimeupdate = () => {
+            updateMediaPosition(audio.duration, audio.currentTime, audio.playbackRate);
+          };
           beginPrefetch(cursor + 1);
           // 合成等待中被暂停: 音频就位不起播, 由 resume 续上
           if (statusRef.current === "paused") {
             return;
           }
-          void audio.play().catch(() => {
-            if (generation !== generationRef.current) {
-              return;
-            }
-            releaseAudio();
-            fallbackToSystem(item, generation);
-          });
+          void audio
+            .play()
+            .then(() => {
+              pendingPlayRef.current = null;
+              updateMediaPosition(audio.duration, audio.currentTime, audio.playbackRate);
+            })
+            .catch((error: unknown) => {
+              if (generation !== generationRef.current) {
+                return;
+              }
+              // 锁屏/后台拿不到用户手势时 play() 抛 NotAllowedError, 被 pause 打断是
+              // AbortError —— 都不是音源故障。这种时候回退系统音只会更糟(系统音锁屏
+              // 必断), 留住这段音频, 回前台再续。
+              if (
+                error instanceof DOMException &&
+                (error.name === "NotAllowedError" || error.name === "AbortError")
+              ) {
+                pendingPlayRef.current = { generation };
+                return;
+              }
+              releaseAudio();
+              fallbackToSystem(item, generation);
+            });
         },
         () => {
           if (generation !== generationRef.current) {
@@ -692,6 +731,66 @@ export function useTts(options: UseTtsOptions): UseTtsResult {
     playRef.current = playFrom;
   }, [playFrom]);
 
+  // 锁屏看门狗: 进后台后 onended 会被节流甚至丢掉, 表现为「念完一段就卡住不动」。
+  // 判断条件很干净 —— onended 正常跑到时 releaseAudio 已把 audioRef 置空,
+  // 所以「audioRef 非空且 ended」只可能是推进回调没执行。
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (statusRef.current !== "playing") {
+        stuckTicksRef.current = 0;
+        return;
+      }
+      const audio = audioRef.current;
+      if (audio === null || !audio.ended) {
+        stuckTicksRef.current = 0;
+        return;
+      }
+      stuckTicksRef.current += 1;
+      if (stuckTicksRef.current < 2) {
+        return;
+      }
+      stuckTicksRef.current = 0;
+      const cursor = cursorRef.current;
+      releaseAudio();
+      playRef.current(cursor + 1);
+    }, 1000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [releaseAudio]);
+
+  // 回前台补播: 锁屏时 play() 被拒的那段留在 pendingPlayRef, 解锁后立刻续上
+  useEffect(() => {
+    const revive = (): void => {
+      if (document.visibilityState !== "visible") {
+        return;
+      }
+      // 从锁屏回来时系统可能已经把音频会话降级成音效, 重申一次
+      markPlaybackSession();
+      const pending = pendingPlayRef.current;
+      if (pending === null || pending.generation !== generationRef.current) {
+        return;
+      }
+      if (statusRef.current !== "playing") {
+        return;
+      }
+      const audio = audioRef.current;
+      if (audio === null) {
+        return;
+      }
+      pendingPlayRef.current = null;
+      void audio.play().catch(() => undefined);
+    };
+    document.addEventListener("visibilitychange", revive);
+    window.addEventListener("pageshow", revive);
+    window.addEventListener("focus", revive);
+    return () => {
+      document.removeEventListener("visibilitychange", revive);
+      window.removeEventListener("pageshow", revive);
+      window.removeEventListener("focus", revive);
+    };
+  }, []);
+
   /**
    * 按当前设置重建播放队列, 并尽量停在原来那一段 (按段落 key 对齐)。
    * 片段的音色是在建队列时绑定的 (`item.voice`), 所以换音色/换引擎/切换多角色都必须重建队列;
@@ -729,6 +828,8 @@ export function useTts(options: UseTtsOptions): UseTtsResult {
     }
     // 与自动滚动互斥: 朗读接管滚动 (高亮段落自己会滚进视口)
     current.onStopAutoScroll();
+    // 必须在用户手势栈内声明音频会话, 否则 iOS 仍按「网页音效」处理, 锁屏就静音
+    markPlaybackSession();
     queueRef.current = queue;
     chapterRef.current = current.chapterIndex;
     fallbackNotifiedRef.current = false;
@@ -772,8 +873,16 @@ export function useTts(options: UseTtsOptions): UseTtsResult {
     const audio = audioRef.current;
     if (audio !== null) {
       // http 音频已就位 (含合成等待中被暂停的段): 直接续播, 失败按首播同路回退
-      void audio.play().catch(() => {
+      void audio.play().catch((error: unknown) => {
         if (statusRef.current === "idle") {
+          return;
+        }
+        // 后台/锁屏拿不到手势被拒同首播处理: 挂着等回前台, 不回退系统音
+        if (
+          error instanceof DOMException &&
+          (error.name === "NotAllowedError" || error.name === "AbortError")
+        ) {
+          pendingPlayRef.current = { generation: generationRef.current };
           return;
         }
         const item = queueRef.current[cursorRef.current];
@@ -805,6 +914,48 @@ export function useTts(options: UseTtsOptions): UseTtsResult {
     },
     [playFrom],
   );
+
+  // 锁屏媒体会话: 播放状态 + 曲目信息。系统不认媒体会话时, 锁屏几十秒后就会回收
+  // 音频会话; 有了它锁屏才出控制条, 耳机线控/锁屏按键才有反应。
+  useEffect(() => {
+    if (status === "idle") {
+      updatePlaybackState("none");
+      return;
+    }
+    updatePlaybackState(status === "playing" ? "playing" : "paused");
+  }, [status]);
+
+  useEffect(() => {
+    updateMediaMetadata({
+      title: mediaTitle ?? document.title,
+      artist: mediaArtist ?? "",
+    });
+  }, [mediaTitle, mediaArtist]);
+
+  useEffect(() => {
+    bindMediaActions({
+      play: () => {
+        if (statusRef.current === "paused") {
+          resume();
+        } else if (statusRef.current === "idle") {
+          start();
+        }
+      },
+      pause: () => pause(),
+      stop: () => stop(),
+      previoustrack: () => step(-1),
+      nexttrack: () => step(1),
+    });
+    return () => {
+      bindMediaActions({
+        play: null,
+        pause: null,
+        stop: null,
+        previoustrack: null,
+        nexttrack: null,
+      });
+    };
+  }, [start, pause, resume, step, stop]);
 
   // 换书 / 卸载 / 路由离开: 立刻掐掉朗读 (页面还活着的话 speechSynthesis/Audio 会一直响下去)
   useEffect(() => {
