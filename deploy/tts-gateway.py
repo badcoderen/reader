@@ -32,7 +32,7 @@ import uuid
 import wave
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Lock, Thread
+from threading import BoundedSemaphore, Lock, Thread
 from urllib.parse import urlparse, parse_qs, quote
 
 PORT = 9912
@@ -145,6 +145,9 @@ _edge_import_ok: bool | None = None
 _kokoro_inst = None
 _kokoro_g2p = None
 _kokoro_lock = Lock()
+# ONNX 推理吃满 CPU, 而且每路请求都有独立张量: 多设备同时朗读(手机+平板+电脑)
+# 不设上限会把 8 核和内存一起打满。超出的请求排队, 前端本来就有预取, 感知不到。
+_kokoro_slots = BoundedSemaphore(int(os.environ.get("KOKORO_CONCURRENCY", "3")))
 _rtf_cache: dict[str, float] = {}
 _aliyun_token: dict[str, float | str] = {"id": "", "expire": 0.0}
 
@@ -305,9 +308,11 @@ def synth_kokoro(text: str, voice: str, rate: float = 1.0) -> tuple[bytes, str]:
             voice = KOKORO_ZH_DEFAULT if is_zh else "af_heart"
         if is_zh:
             phonemes, _ = kokoro_g2p()(text)
-            samples, sr = kokoro.create(phonemes, voice=voice, speed=rate, is_phonemes=True)
+            with _kokoro_slots:
+                samples, sr = kokoro.create(phonemes, voice=voice, speed=rate, is_phonemes=True)
         else:
-            samples, sr = kokoro.create(text, voice=voice, speed=rate)
+            with _kokoro_slots:
+                samples, sr = kokoro.create(text, voice=voice, speed=rate)
         pcm = np.clip(samples, -1.0, 1.0)
         buf = io.BytesIO()
         with wave.open(buf, "wb") as w:
