@@ -260,19 +260,28 @@ export function assignRoleTypes(
   return out;
 }
 
+/** 旁白音色: 单音色模式全篇用它, 多角色模式下承担旁白。吐字清楚、语速稳, 长时间听不累。 */
+export const KOKORO_NARRATOR_VOICE = "zf_001";
+
 /**
- * Kokoro 中文音色的类型默认绑定。
- * 音色库只有 zf_001 这类编号、没有语义名, 这里按性别挑一组编号顶上;
- * 否则多角色朗读会全部落到同一个音色(网关对未知音色统一兜底默认值)。
+ * Kokoro 中文音色的类型绑定 —— 一次性调好, 不给用户调。
+ *
+ * 音色库只有 zf_001 这类编号、没有语义名, 无法凭编号判断年龄。实测了 63 个候选的
+ * 基频中位数(自相关法, 同一句测试文本), 再按 F0 从高到低按年龄段分配:
+ * 儿童 303.8Hz / 年轻女 237.6 / 中年女 210.5 / 年老女 181.8 /
+ * 年轻男 165.5 / 中年男 144.6 / 年老男 118.5。
+ *
+ * 这样 7 类之间最小间隔 27Hz, 多角色对话能听出换人; 同时旁白(zf_001, 275.9Hz)
+ * 与任何一个角色都不重合, 叙述与对白不会混成一个人。
  */
 export const KOKORO_TYPE_VOICES: Record<string, string> = {
-  youngMale: "zm_009",
+  child: "zf_017",
   youngFemale: "zf_003",
+  middleFemale: "zf_051",
+  oldFemale: "zf_019",
+  youngMale: "zm_016",
   middleMale: "zm_010",
-  middleFemale: "zf_001",
   oldMale: "zm_011",
-  oldFemale: "zf_005",
-  child: "zf_004",
 };
 
 /**

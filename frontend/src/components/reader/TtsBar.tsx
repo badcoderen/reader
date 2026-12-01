@@ -1,376 +1,261 @@
-import { ChevronDown, ChevronUp, Pause, Play, Square } from "lucide-react";
+import { ChevronDown, List, Pause, Play, SkipBack, SkipForward, X } from "lucide-react";
 import * as React from "react";
 
-import { StepperRow } from "@/components/reader/SettingsControls";
-import {
-  Button,
-  IconButton,
-  Input,
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectLabel,
-  SelectSeparator,
-  SelectTrigger,
-  SelectValue,
-  Switch,
-  Tooltip,
-} from "@/components/ui";
+import { Button, IconButton, Switch, cn } from "@/components/ui";
 import type { UseTtsResult } from "@/hooks/useTts";
-import { DEFAULT_GATEWAY_VOICE, HTTP_TTS_VOICE_PRESETS } from "@/services/httptts";
-import { voiceFitsEngine, voiceGender } from "@/lib/ttsRoles";
+import { ROLE_TYPE_LABEL, ROLE_TYPES } from "@/lib/ttsRoles";
 import { TTS_RATE_RANGE } from "@/stores/settings-store";
 
 export interface TtsBarProps {
   /** useTts 的返回值: 朗读状态 + 全部控件绑定 */
   tts: UseTtsResult;
+  /** 书名（全屏页顶部小字） */
+  bookName?: string;
+  /** 当前章节名（播放栏主文案） */
+  chapterTitle?: string;
+  /** 打开目录（全屏页底部） */
+  onOpenToc?: () => void;
 }
 
-/** 音色下拉「自定义…」项的哨兵值 (Radix Select 不允许空串 value, 也不能与真实音色重名) */
-const CUSTOM_VOICE_VALUE = "__custom__";
-
-/** 音色下拉「引擎默认」项的哨兵值: 对应 ttsHttpVoice 空串 (合成时解析为该引擎默认音色) */
-const ENGINE_DEFAULT_VOICE_VALUE = "__engine_default__";
-
-/** 内置音源项: 恒在下拉里, 不进网关能力清单, 也不该被当成「清单里缺项」再补一遍 */
-const BUILTIN_PROVIDERS: readonly string[] = ["auto", "template", "system"];
+/** 语速展示: 1.0x / 1.2x */
+function rateLabel(rate: number): string {
+  return `${rate.toFixed(1)}x`;
+}
 
 /**
- * 朗读浮动条: 挂在阅读页底部, 只在朗读中/暂停时出现 (idle 直接不渲染).
- * 桌面居中收窄成一条, 移动端全宽贴底并让开安全区; 控件多时自动折行.
- * mb-14 让开常显的章节栏 (py-1.5 + size-9 图标按钮 ≈ 49px), 安全区那截由容器的 ui-safe-b 补.
- * 顺序: 上一段 / 播放暂停 / 停止 / 下一段 → 引擎 (自动/网关引擎/自定义模板/系统音, auto 旁注解析结果)
- * → 速度(仅系统音) → 音色 (网关音色清单 / 模板预设 / 系统语音) → 连读下一章.
- * memo: 阅读页随滚动逐帧重渲染, tts 引用稳定时这条栏不必跟着动.
+ * 朗读播放栏（方案 B）：底部常驻一条 + 点击展开全屏播放页。
+ *
+ * 和旧版的区别：旧版把引擎/音色/语速/连读全平铺在一条里，七个控件互相挤，像工具面板。
+ * 现在单音色模式下没必要现场换引擎和音色（音色在设置里定好、角色音色按类型配死），
+ * 播放栏只留「播放暂停 / 上一段 / 下一段 / 展开」，其余收进全屏页。
+ *
+ * mb-14 让开常显的章节栏；安全区由容器的 ui-safe-b 补。
+ * memo: 阅读页随滚动逐帧重渲染，tts 引用稳定时这条栏不必跟着动。
  */
-export const TtsBar = React.memo(function TtsBar({ tts }: TtsBarProps) {
-  /** 「自定义…」音色: 选中哨兵项后内联展开输入, 回车/确定写入 settings */
-  const [customVoiceOpen, setCustomVoiceOpen] = React.useState(false);
-  const customVoiceRef = React.useRef<HTMLInputElement | null>(null);
+export const TtsBar = React.memo(function TtsBar({
+  tts,
+  bookName,
+  chapterTitle,
+  onOpenToc,
+}: TtsBarProps) {
+  const [expanded, setExpanded] = React.useState(false);
+
+  // 朗读结束后收掉全屏页：否则下次起读会直接顶在全屏上
+  React.useEffect(() => {
+    if (tts.status === "idle") {
+      setExpanded(false);
+    }
+  }, [tts.status]);
 
   if (tts.status === "idle") {
     return null;
   }
   const playing = tts.status === "playing";
-  const { provider, gatewayStatus, gatewayVoices, resolvedEngine, resolvedEngineName } = tts;
-  const isSystem = provider === "system";
-  const isTemplate = provider === "template";
-  // 网关音源 (auto 或具体引擎 id): 音色清单来自 /voices?engine=<resolved>
-  const isGateway = !isSystem && !isTemplate;
-  const engines = gatewayStatus?.engines ?? [];
-
-  // 当前音色是否已被可选项覆盖: 否则下拉里补一项, 触发器才能回显自定义音色名
-  const voiceInPresets =
-    tts.httpVoice === "" ||
-    HTTP_TTS_VOICE_PRESETS.some((preset) => preset.value === tts.httpVoice);
-  // 跨引擎残留的音色 (上次用 edge、这次引擎解析成 kokoro) 不参与回显, 直接算作「引擎默认」
-  const voiceValue =
-    tts.httpVoice === "" || !voiceFitsEngine(resolvedEngine, tts.httpVoice)
-      ? ENGINE_DEFAULT_VOICE_VALUE
-      : tts.httpVoice;
-  const voiceInGateway =
-    voiceValue === ENGINE_DEFAULT_VOICE_VALUE ||
-    gatewayVoices.some((voice) => voice.id === tts.httpVoice);
-  // 「引擎默认」项旁回显的默认音色: 默认映射优先, 其次音色清单首个非空项
-  const engineDefaultVoice =
-    DEFAULT_GATEWAY_VOICE[resolvedEngine] ??
-    gatewayVoices.find((voice) => voice.id !== "")?.id ??
-    "";
-  // 已选引擎不在能力清单里 (网关暂不可达/引擎下线): 补一项, 触发器才不至于空白
-  // 内置项 (auto/模板/系统音) 本来就在下拉里, 再补就重复了 —— 之前 provider=auto 且清单为空时
-  // 会出现两项 auto, 看着像"引擎没加载出来"
-  const providerInEngines =
-    !isGateway ||
-    BUILTIN_PROVIDERS.includes(provider) ||
-    engines.some((engine) => engine.id === provider);
-
-  // 音色按性别分组: kokoro 有 50+ 女声 40+ 男声, 平铺一个长列表里根本找不到男声
-  const voiceGroups = [
-    { id: "female", label: "女声", items: gatewayVoices.filter((v) => v.id !== "" && voiceGender(v) === "female") },
-    { id: "male", label: "男声", items: gatewayVoices.filter((v) => v.id !== "" && voiceGender(v) === "male") },
-    { id: "other", label: "其他", items: gatewayVoices.filter((v) => v.id !== "" && voiceGender(v) === "other") },
-  ].filter((group) => group.items.length > 0);
-
-  const handleProviderChange = (value: string): void => {
-    if (value === provider) {
-      return;
-    }
-    // 引擎间音色命名空间不同 (edge 神经名 / kokoro zm_* / tencent 数字 id): 切到网关音源时
-    // 音色重置为空串 = 该引擎默认音色; 系统音不消费该值, 模板音色允许自由文本, 都保留原值
-    if (value !== "system" && value !== "template") {
-      tts.setHttpVoice("");
-    }
-    tts.setProvider(value);
-  };
-
-  const rateStepper = (
-    <StepperRow
-      className="w-28"
-      value={tts.rate}
-      min={TTS_RATE_RANGE.min}
-      max={TTS_RATE_RANGE.max}
-      step={TTS_RATE_RANGE.step}
-      onChange={tts.setRate}
-      format={(value) => `${value}x`}
-      decreaseLabel="降低朗读速度"
-      increaseLabel="提高朗读速度"
-    />
-  );
-
-  /** 「自定义…」内联输入: 网关音色与模板音色两个分支共用 */
-  const customVoiceForm = customVoiceOpen ? (
-    <form
-      className="flex flex-none items-center gap-1"
-      onSubmit={(event) => {
-        event.preventDefault();
-        const value = customVoiceRef.current?.value.trim() ?? "";
-        if (value.length > 0) {
-          tts.setHttpVoice(value);
-        }
-        setCustomVoiceOpen(false);
-      }}
-    >
-      <Input
-        ref={customVoiceRef}
-        size="sm"
-        className="w-44"
-        defaultValue={tts.httpVoice}
-        placeholder="如 zh-CN-YunxiaNeural"
-        aria-label="自定义音色名"
-        autoFocus
-      />
-      <Button size="sm" variant="secondary" type="submit">
-        确定
-      </Button>
-    </form>
-  ) : null;
 
   return (
-    <div className="ui-safe-b pointer-events-none absolute inset-x-0 bottom-0 z-40 flex justify-center px-2 sm:px-0">
-      <div
-        role="group"
-        aria-label="朗读控制"
-        className="pointer-events-auto mb-14 flex w-full flex-wrap items-center gap-x-2.5 gap-y-2 rounded-xl border border-border bg-surface/95 px-3 py-2 shadow-xl backdrop-blur sm:w-auto sm:max-w-4xl"
-      >
-        <div className="flex items-center gap-0.5">
-          <IconButton
-            size="sm"
-            variant="ghost"
-            tooltip="上一段"
-            aria-label="上一段"
-            onClick={() => tts.step(-1)}
-          >
-            <ChevronUp />
-          </IconButton>
-          <IconButton
-            size="sm"
-            variant="primary"
-            tooltip={playing ? "暂停" : "继续"}
-            aria-label={playing ? "暂停朗读" : "继续朗读"}
-            onClick={playing ? tts.pause : tts.resume}
-          >
-            {playing ? <Pause /> : <Play />}
-          </IconButton>
-          <IconButton
-            size="sm"
-            variant="ghost"
-            tooltip="停止朗读"
-            aria-label="停止朗读"
-            onClick={tts.stop}
-          >
-            <Square className="fill-current" />
-          </IconButton>
-          <IconButton
-            size="sm"
-            variant="ghost"
-            tooltip="下一段"
-            aria-label="下一段"
-            onClick={() => tts.step(1)}
-          >
-            <ChevronDown />
-          </IconButton>
+    <>
+      <div className="ui-safe-b pointer-events-none absolute inset-x-0 bottom-0 z-40 flex justify-center px-3 sm:px-0">
+        <div
+          role="group"
+          aria-label="朗读控制"
+          className="pointer-events-auto mb-14 w-full max-w-md overflow-hidden rounded-2xl border border-border/70 bg-surface/95 shadow-[0_10px_30px_-14px_rgba(0,0,0,0.4)] backdrop-blur-md"
+        >
+          {/* 播放时呼吸的细线：不假装进度百分比（这里没有真实时长） */}
+          <div className="h-0.5 w-full overflow-hidden bg-border/50">
+            <div
+              className={cn(
+                "h-full w-1/3 rounded-full bg-accent transition-opacity duration-700",
+                playing ? "animate-pulse" : "opacity-40",
+              )}
+            />
+          </div>
+
+          <div className="flex items-center gap-2 px-2.5 py-2">
+            <button
+              type="button"
+              aria-label={playing ? "暂停朗读" : "继续朗读"}
+              onClick={playing ? tts.pause : tts.resume}
+              className="flex size-10 flex-none items-center justify-center rounded-full bg-accent text-accent-foreground shadow-sm transition-transform active:scale-95"
+            >
+              {playing ? (
+                <Pause className="size-4 fill-current" />
+              ) : (
+                <Play className="size-4 translate-x-px fill-current" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setExpanded(true)}
+              className="min-w-0 flex-1 text-left"
+              aria-label="展开播放页"
+            >
+              <p className="truncate text-sm font-medium">{chapterTitle || "朗读中"}</p>
+              <p className="truncate text-[11px] text-muted-foreground">
+                {playing ? "正在朗读" : "已暂停"} · {rateLabel(tts.rate)}
+              </p>
+            </button>
+
+            <IconButton
+              size="sm"
+              variant="ghost"
+              tooltip="上一段"
+              aria-label="上一段"
+              onClick={() => tts.step(-1)}
+            >
+              <SkipBack className="size-4" />
+            </IconButton>
+            <IconButton
+              size="sm"
+              variant="ghost"
+              tooltip="下一段"
+              aria-label="下一段"
+              onClick={() => tts.step(1)}
+            >
+              <SkipForward className="size-4" />
+            </IconButton>
+            <IconButton
+              size="sm"
+              variant="ghost"
+              tooltip="展开播放页"
+              aria-label="展开播放页"
+              onClick={() => setExpanded(true)}
+            >
+              <ChevronDown className="size-4 rotate-180" />
+            </IconButton>
+          </div>
+        </div>
+      </div>
+
+      {expanded ? (
+        <TtsPlayerSheet
+          tts={tts}
+          bookName={bookName}
+          chapterTitle={chapterTitle}
+          onClose={() => setExpanded(false)}
+          onOpenToc={onOpenToc}
+        />
+      ) : null}
+    </>
+  );
+});
+
+/** 全屏播放页：听书时的主要界面，大字、少控件 */
+function TtsPlayerSheet({
+  tts,
+  bookName,
+  chapterTitle,
+  onClose,
+  onOpenToc,
+}: {
+  tts: UseTtsResult;
+  bookName?: string;
+  chapterTitle?: string;
+  onClose: () => void;
+  onOpenToc?: () => void;
+}) {
+  const playing = tts.status === "playing";
+  const step = TTS_RATE_RANGE.step;
+
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col bg-background">
+      <header className="flex items-center justify-between px-4 pt-[max(1rem,env(safe-area-inset-top))]">
+        <IconButton variant="ghost" aria-label="收起播放页" tooltip="收起" onClick={onClose}>
+          <ChevronDown />
+        </IconButton>
+        <span className="text-[11px] tracking-[0.2em] text-muted-foreground">正在朗读</span>
+        <IconButton
+          variant="ghost"
+          aria-label="停止朗读"
+          tooltip="停止"
+          onClick={() => {
+            tts.stop();
+            onClose();
+          }}
+        >
+          <X />
+        </IconButton>
+      </header>
+
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 px-8 text-center">
+        {bookName ? (
+          <p className="max-w-full truncate text-xs tracking-wide text-muted-foreground">
+            {bookName}
+          </p>
+        ) : null}
+        <h1 className="text-[22px] leading-snug font-semibold text-balance">
+          {chapterTitle || "朗读中"}
+        </h1>
+        <p className="text-xs text-muted-foreground">
+          {playing ? "朗读中 · 锁屏可继续" : "已暂停"}
+        </p>
+      </div>
+
+      <div className="flex items-center justify-center gap-7 pb-6">
+        <IconButton
+          variant="ghost"
+          aria-label="上一段"
+          tooltip="上一段"
+          className="size-12"
+          onClick={() => tts.step(-1)}
+        >
+          <SkipBack className="size-6" />
+        </IconButton>
+        <button
+          type="button"
+          aria-label={playing ? "暂停朗读" : "继续朗读"}
+          onClick={playing ? tts.pause : tts.resume}
+          className="flex size-16 items-center justify-center rounded-full bg-accent text-accent-foreground shadow-lg transition-transform active:scale-95"
+        >
+          {playing ? (
+            <Pause className="size-6 fill-current" />
+          ) : (
+            <Play className="size-6 translate-x-0.5 fill-current" />
+          )}
+        </button>
+        <IconButton
+          variant="ghost"
+          aria-label="下一段"
+          tooltip="下一段"
+          className="size-12"
+          onClick={() => tts.step(1)}
+        >
+          <SkipForward className="size-6" />
+        </IconButton>
+      </div>
+
+      <div className="mx-4 mb-4 flex flex-col gap-2.5 rounded-2xl border border-border/60 bg-surface/70 p-4">
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-sm">语速</span>
+          <div className="flex items-center gap-2">
+            <IconButton
+              size="sm"
+              variant="secondary"
+              aria-label="降低语速"
+              disabled={tts.rate <= TTS_RATE_RANGE.min}
+              onClick={() =>
+                tts.setRate(Math.max(TTS_RATE_RANGE.min, +(tts.rate - step).toFixed(1)))
+              }
+            >
+              <span className="text-base leading-none">−</span>
+            </IconButton>
+            <span className="w-12 text-center text-sm tabular-nums">{rateLabel(tts.rate)}</span>
+            <IconButton
+              size="sm"
+              variant="secondary"
+              aria-label="提高语速"
+              disabled={tts.rate >= TTS_RATE_RANGE.max}
+              onClick={() =>
+                tts.setRate(Math.min(TTS_RATE_RANGE.max, +(tts.rate + step).toFixed(1)))
+              }
+            >
+              <span className="text-base leading-none">+</span>
+            </IconButton>
+          </div>
         </div>
 
-        {/* 引擎: 自动 = 网关按资源自选 (自建够快 → 免费云 → 密钥云), 网关引擎按能力清单列出
-            (不可用项禁用并以 title 说明原因), 自定义模板 / 系统音兜底 */}
-        <Select value={provider} onValueChange={handleProviderChange}>
-          <SelectTrigger size="sm" aria-label="朗读引擎" className="w-36 min-w-0 flex-none">
-            <span className="min-w-0 flex-1 truncate text-left">
-              <SelectValue />
-            </span>
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="auto">自动 (资源优先)</SelectItem>
-            {engines.map((engine) => (
-              <SelectItem
-                key={engine.id}
-                value={engine.id}
-                disabled={!engine.available}
-                title={engine.available ? undefined : engine.reason || engine.setup}
-              >
-                <span className="truncate">{engine.name}</span>
-              </SelectItem>
-            ))}
-            {providerInEngines ? null : (
-              <SelectItem value={provider}>
-                <span className="truncate">{provider}</span>
-              </SelectItem>
-            )}
-            {/* 与网关下发的 generic「自定义模板 (任意 HTTP 源)」区分:
-                这一项是用设置页里自己填的地址由浏览器直连, 不经网关 */}
-            <SelectItem value="template">自定义地址 (自填)</SelectItem>
-            <SelectItem value="system">系统音</SelectItem>
-          </SelectContent>
-        </Select>
-        {/* 网关能力清单拿不到时说明一句: 否则只有「自动/自定义模板/系统音」三项,
-            看起来像引擎和音色都被删了 (实际是网关还没就绪, 恢复后会自动补回来) */}
-        {isGateway && engines.length === 0 ? (
-          <span
-            className="-ml-1 max-w-32 flex-none truncate text-xs text-amber-700 dark:text-amber-300"
-            title="朗读网关暂时不可达, 引擎与音色清单拿不到; 恢复连接后会自动出现, 也可先在设置页确认网关地址"
-          >
-            网关未连接
-          </span>
-        ) : null}
-        {/* auto 的解析结果: 能力清单就绪后旁注实际选中的引擎名 */}
-        {provider === "auto" && resolvedEngineName !== "" ? (
-          <span
-            className="-ml-1 max-w-28 flex-none truncate text-xs text-muted-foreground"
-            title={`自动解析为 ${resolvedEngineName}`}
-          >
-            → {resolvedEngineName}
-          </span>
-        ) : null}
-
-        {/* 速度: 系统音走 utterance.rate, 网关音源把倍率交给合成端做 prosody 变速(音质更干净);
-            只有自定义模板不可控 —— 模板 URL 由用户自己写, 未必认 rate 参数 */}
-        {isSystem || isGateway ? (
-          rateStepper
-        ) : (
-          <Tooltip content="模板音源的语速由模板服务决定, 换网关或系统音可调速">
-            <div className="flex-none">
-              <div className="pointer-events-none opacity-40" inert>
-                {rateStepper}
-              </div>
-            </div>
-          </Tooltip>
-        )}
-
-        {/* 多角色: 仅网关/模板音源生效(系统音源由浏览器决定音色) */}
-        <label className="flex flex-none cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
-          <Switch
-            checked={tts.multiRole}
-            onCheckedChange={tts.setMultiRole}
-            aria-label="角色朗读"
-          />
-          角色朗读
-        </label>
-
-        {isGateway ? (
-          <div className="flex min-w-0 flex-none items-center gap-1.5">
-            {/* 网关音色: 引擎默认 + /voices 清单 + 自定义… (回显清单外音色名) */}
-            <Select
-              value={voiceValue}
-              onValueChange={(value) => {
-                if (value === CUSTOM_VOICE_VALUE) {
-                  setCustomVoiceOpen(true);
-                  return;
-                }
-                setCustomVoiceOpen(false);
-                tts.setHttpVoice(value === ENGINE_DEFAULT_VOICE_VALUE ? "" : value);
-              }}
-            >
-              <SelectTrigger size="sm" aria-label="音色" className="w-44 min-w-0 flex-none">
-                <span className="min-w-0 flex-1 truncate text-left">
-                  <SelectValue placeholder="音色" />
-                </span>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={ENGINE_DEFAULT_VOICE_VALUE}>
-                  <span className="truncate">引擎默认</span>
-                  {engineDefaultVoice !== "" ? (
-                    <span className="ml-1.5 text-xs text-muted-foreground">{engineDefaultVoice}</span>
-                  ) : null}
-                </SelectItem>
-                {voiceGroups.map((group) => (
-                  <SelectGroup key={group.id}>
-                    <SelectSeparator />
-                    <SelectLabel>{group.label}</SelectLabel>
-                    {group.items.map((voice) => (
-                      <SelectItem key={voice.id} value={voice.id} title={voice.id}>
-                        <span className="truncate">{voice.name}</span>
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                ))}
-                {voiceInGateway ? null : (
-                  <SelectItem value={tts.httpVoice}>
-                    <span className="truncate">{tts.httpVoice}</span>
-                  </SelectItem>
-                )}
-                <SelectItem value={CUSTOM_VOICE_VALUE}>自定义…</SelectItem>
-              </SelectContent>
-            </Select>
-            {customVoiceForm}
-          </div>
-        ) : isTemplate ? (
-          <div className="flex min-w-0 flex-none items-center gap-1.5">
-            {/* 模板音色: 预设四选一 + 自定义… (回显预设外音色名) */}
-            <Select
-              value={tts.httpVoice}
-              onValueChange={(value) => {
-                if (value === CUSTOM_VOICE_VALUE) {
-                  setCustomVoiceOpen(true);
-                  return;
-                }
-                setCustomVoiceOpen(false);
-                tts.setHttpVoice(value);
-              }}
-            >
-              <SelectTrigger size="sm" aria-label="模板音色" className="w-36 min-w-0 flex-none">
-                <span className="min-w-0 flex-1 truncate text-left">
-                  <SelectValue placeholder="音色" />
-                </span>
-              </SelectTrigger>
-              <SelectContent>
-                {HTTP_TTS_VOICE_PRESETS.map((preset) => (
-                  <SelectItem key={preset.value} value={preset.value}>
-                    <span className="truncate">{preset.label}</span>
-                    <span className="ml-1.5 text-xs text-muted-foreground">{preset.value}</span>
-                  </SelectItem>
-                ))}
-                {voiceInPresets ? null : (
-                  <SelectItem value={tts.httpVoice}>
-                    <span className="truncate">{tts.httpVoice}</span>
-                  </SelectItem>
-                )}
-                <SelectItem value={CUSTOM_VOICE_VALUE}>自定义…</SelectItem>
-              </SelectContent>
-            </Select>
-            {customVoiceForm}
-          </div>
-        ) : tts.voices.length > 0 ? (
-          /* 系统语音: 一个语音都没装时整块隐藏 (只剩默认合成器) */
-          <Select value={tts.voiceURI} onValueChange={tts.setVoiceURI}>
-            <SelectTrigger size="sm" aria-label="朗读语音" className="w-36 min-w-0 flex-none">
-              <span className="min-w-0 flex-1 truncate text-left">
-                <SelectValue placeholder="默认语音" />
-              </span>
-            </SelectTrigger>
-            <SelectContent>
-              {tts.voices.map((voice) => (
-                <SelectItem key={voice.voiceURI} value={voice.voiceURI}>
-                  <span className="truncate">{voice.name}</span>
-                  <span className="ml-1.5 text-xs text-muted-foreground">{voice.lang}</span>
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        ) : null}
-
-        <div className="ml-auto flex items-center gap-2">
-          <span className="text-xs text-muted-foreground">连读下一章</span>
+        <div className="flex items-center justify-between">
+          <span className="text-sm">连读下一章</span>
           <Switch
             size="sm"
             checked={tts.autoNext}
@@ -378,7 +263,40 @@ export const TtsBar = React.memo(function TtsBar({ tts }: TtsBarProps) {
             aria-label="连读下一章"
           />
         </div>
+
+        <div className="flex items-center justify-between">
+          <span className="text-sm">角色音色</span>
+          <Switch
+            size="sm"
+            checked={tts.multiRole}
+            onCheckedChange={tts.setMultiRole}
+            aria-label="角色音色"
+          />
+        </div>
+
+        {/* 音色按类型配死（旁白 + 7 类角色），这里只交代一句，不给下拉 */}
+        <p className="pt-1 text-[11px] leading-relaxed text-muted-foreground">
+          {tts.multiRole
+            ? `对白按 ${ROLE_TYPES.length} 类角色自动换声（${ROLE_TYPES.map((t) => ROLE_TYPE_LABEL[t.id]).join(" / ")}），旁白沿用全局音色。`
+            : "全篇使用设置里的那一个音色；打开「角色音色」后对白会自动换声。"}
+        </p>
+      </div>
+
+      <div className="flex items-center justify-center gap-2 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+        {onOpenToc ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              onClose();
+              onOpenToc();
+            }}
+          >
+            <List className="size-4" />
+            章节目录
+          </Button>
+        ) : null}
       </div>
     </div>
   );
-});
+}

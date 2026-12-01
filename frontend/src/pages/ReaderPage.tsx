@@ -837,7 +837,12 @@ export default function ReaderPage() {
       </div>
 
       {/* 朗读浮动条: 盖在底栏上方, idle 时组件自己不渲染 */}
-      <TtsBar tts={tts} />
+      <TtsBar
+        tts={tts}
+        bookName={displayBookName}
+        chapterTitle={chapters[progress.index]?.title ?? ""}
+        onOpenToc={handleOpenToc}
+      />
 
       {/* 目录来自缓存时抽屉不该再唱空城计: 有章节就不算 loading, 也不该把已缓存的目录盖成错误页 */}
       <TocDrawer

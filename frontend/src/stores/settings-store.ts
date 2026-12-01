@@ -132,9 +132,9 @@ export const defaultSettings: SettingsData = {
   ttsHttpUrl: EDGE_TTS_LOCAL_TEMPLATE,
   // 空串 = 跟引擎默认（edge → zh-CN-YunxiNeural, kokoro → zf_001）；写死某个引擎的
   // 音色名会在切引擎后失效，界面显示的和实际念的对不上
-  ttsHttpVoice: "",
+  ttsHttpVoice: "zf_001",
   ttsAutoNext: true,
-  ttsMultiRole: false,
+  ttsMultiRole: true,
   ttsRoleTypes: {},
   // 默认留空 = 各类型跟随全局音色, 朗读时按当前引擎取内置默认(见 voiceForSegment)。
   // 以前这里预填了 edge 音色名: 换到 kokoro 后全变成不认识的 id, 网关统一兜底成同一个
@@ -264,7 +264,7 @@ export const useSettingsStore = create<SettingsState>()(
     }),
     {
       name: SETTINGS_STORAGE_KEY,
-      version: 3,
+      version: 4,
       storage: createJSONStorage(() => localStorage),
       // v1 → v2: ttsEngine (http/system) 换成 ttsProvider —— http 迁 auto, system 保留;
       // v2 → v3: 本机回环网关地址 (浏览器在他机即失效 + https 混合内容) 迁同源代理空串
@@ -281,6 +281,22 @@ export const useSettingsStore = create<SettingsState>()(
         }
         if (version < 3 && state.ttsGatewayUrl === "http://127.0.0.1:9912") {
           state = { ...state, ttsGatewayUrl: "" };
+        }
+        // v3 → v4: 系统音与自定义模板下线（只留本机 Kokoro），音色改由类型映射统一决定。
+        // 不清掉旧音色的话，升级后本地还留着 zh-CN-* 之类的 edge 名，网关只会兜底成默认值。
+        if (version < 4) {
+          state = {
+            ...state,
+            ttsProvider:
+              state.ttsProvider === "system" || state.ttsProvider === "template"
+                ? "auto"
+                : state.ttsProvider,
+            ttsHttpVoice: "zf_001",
+            ttsVoiceURI: "",
+            ttsTypeVoices: {},
+            // 角色音色这一版是按类型配死的成品，升级后直接生效，不必让用户再去找开关
+            ttsMultiRole: true,
+          } as Partial<SettingsData>;
         }
         return state as SettingsState;
       },
