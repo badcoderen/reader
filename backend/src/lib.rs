@@ -158,8 +158,7 @@ impl AppConfig {
         service::local_sync::spawn_local_sync(storage.clone());
         // F-35 定时书架更新检查（每 10 分钟）+ GAP #101 订阅/RSS 自动刷新
         service::schedule::spawn_schedule_jobs(storage.clone());
-        // GAP #57 自动备份（每天 READER_AUTO_BACKUP_HOUR 03:00 默认）
-        service::schedule::spawn_auto_backup_job(storage.clone());
+        // 每日自动备份已下线（设置页的备份入口一并移除），不再起定时任务
         let app = api::router(self.clone(), storage);
         // GAP 60：静态资源 Cache-Control（hash 文件名 30 天 / index.html no-cache）。
         // 挂载点说明：router.rs 被并行修改（git status 未提交改动）——避免冲突，

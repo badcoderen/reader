@@ -16,7 +16,6 @@ const LibraryPage = lazyPage(() => import("@/pages/LibraryPage"));
 const SourceCenterPage = lazyPage(() => import("@/pages/SourceCenterPage"));
 const CacheManagePage = lazyPage(() => import("@/pages/CacheManagePage"));
 const SourceWorkbenchPage = lazyPage(() => import("@/pages/SourceWorkbenchPage"));
-const RssPage = lazyPage(() => import("@/pages/RssPage"));
 const PurifyPage = lazyPage(() => import("@/pages/PurifyPage"));
 const SettingsPage = lazyPage(() => import("@/pages/SettingsPage"));
 const MePage = lazyPage(() => import("@/pages/MePage"));
@@ -59,7 +58,6 @@ export default function App() {
           <Route path="/source-health" element={<Navigate to="/sources?view=health" replace />} />
           <Route path="/cache-manage" element={<CacheManagePage />} />
           <Route path="/workbench" element={<SourceWorkbenchPage />} />
-          <Route path="/rss" element={<RssPage />} />
           <Route path="/purify" element={<PurifyPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/me" element={<MePage />} />

@@ -1,12 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 
-import { AiSettingsCard } from "@/components/settings/AiSettingsCard";
-import { JevSettingsCard } from "@/components/settings/JevSettingsCard";
 import { CacheCard } from "@/components/settings/CacheCard";
 import { ReadingPreferencesCard } from "@/components/settings/ReadingPreferencesCard";
 import { TtsPreferencesCard } from "@/components/settings/TtsPreferencesCard";
 import { TtsRoleVoicesCard } from "@/components/settings/TtsRoleVoicesCard";
-import { WebdavPanel } from "@/components/settings/WebdavPanel";
 import { Button, Input, PageIntro, SettingCard, SettingRow } from "@/components/ui";
 import { usePwaInstall } from "@/hooks/usePwaInstall";
 import { getSystemInfo } from "@/services/auth";
@@ -100,11 +97,8 @@ export default function SettingsPage() {
           </SettingCard>
           <ReadingPreferencesCard />
           <TtsPreferencesCard />
-          <AiSettingsCard />
-          <JevSettingsCard />
         </div>
         <div className="flex flex-col gap-5">
-          <WebdavPanel />
           <CacheCard />
           <SettingCard title="关于" desc="badcode 的半页斋 · 安静地陪你读完每一本">
             <SettingRow label="前端" value={`半页斋 React 阅读器 · v${appVersion}`} />

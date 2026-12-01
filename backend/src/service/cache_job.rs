@@ -69,17 +69,37 @@ pub fn cancel_key(ns: &str, task_id: &str) -> bool {
     }
 }
 
-/// 范围切分辅助：越界返回错误
+/// 范围切分辅助：起点越界或区间倒置才报错，终点越界收到最后一章。
+///
+/// 目录解析偏少时（详情页只挂最新章节），实际章数远少于用户点选的范围；
+/// 整单失败会让「缓存第 20-30 章」这种操作白白作废，收敛比报错有用。
 fn slice_range<T: Clone>(items: Vec<T>, range: Option<(usize, usize)>) -> Result<Vec<T>> {
     match range {
         Some((from, to)) => {
-            if from >= items.len() || to >= items.len() || from > to {
+            if from >= items.len() || from > to {
                 return Err(anyhow!("缓存范围无效（共 {} 章）", items.len()));
             }
-            Ok(items[from..=to].to_vec())
+            Ok(items[from..=to.min(items.len() - 1)].to_vec())
         }
         None => Ok(items),
     }
+}
+
+/// `/book/<纯数字 id>/` → `/dir/<id>/`
+///
+/// 目录兜底用：这类站点的详情页只挂「最新章节 + 推荐位」，完整目录在 `/dir/<id>/`。
+/// 只认末段是数字、且上段目录名恰好是 `book` 的 URL，其余一律不猜，避免乱请求。
+fn guess_dir_url(book_url: &str) -> Option<String> {
+    let trimmed = book_url.trim_end_matches('/');
+    let (head, id) = trimmed.rsplit_once('/')?;
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (base, kind) = head.rsplit_once('/')?;
+    if kind != "book" {
+        return None;
+    }
+    Some(format!("{base}/dir/{id}/"))
 }
 
 /// 启动后台缓存任务（同一 url 已运行则复用；已完成的任务会被新任务覆盖）
@@ -201,8 +221,44 @@ async fn run_job(
     } else {
         book.toc_url.clone()
     };
-    let toc =
+    let mut toc =
         crate::service::book::analyze_toc(ns, &toc_url, &source, 20, Some(&book.name), url).await?;
+    // 目录残缺兜底：详情页只挂「最新章节 + 推荐位」，解析出的章数会远少于书架已知总数
+    // （炮火弧线：830 章的书解析出 11 章，整本缓存只跑十几章）。这类站点完整目录在
+    // /dir/<id>/，按 plausible_chapter_total 同一套判据识别残缺后，用目录页重解析一次。
+    let cached_rows = storage
+        .list_chapters_ns(ns, url)
+        .await
+        .map(|rows| rows.len() as i64)
+        .unwrap_or(0);
+    if !crate::storage::plausible_chapter_total(
+        toc.len() as i64,
+        book.total_chapter_num,
+        cached_rows,
+    ) {
+        if let Some(dir_url) = guess_dir_url(&toc_url) {
+            if let Ok(retried) = crate::service::book::analyze_toc(
+                ns,
+                &dir_url,
+                &source,
+                200,
+                Some(&book.name),
+                url,
+            )
+            .await
+            {
+                if retried.len() > toc.len() {
+                    tracing::info!(
+                        "目录残缺({} 章 / 书架记 {} 章)，改用 {dir_url} 重解析: {} 章",
+                        toc.len(),
+                        book.total_chapter_num,
+                        retried.len()
+                    );
+                    toc = retried;
+                }
+            }
+        }
+    }
     let chapters: Vec<(String, String)> = toc
         .into_iter()
         .filter(|c| !c.is_volume)
@@ -323,8 +379,27 @@ mod tests {
     #[test]
     fn slice_range_rejects_invalid_bounds() {
         let items = vec![1, 2, 3];
+        // 起点越界 / 区间倒置 → 仍然报错
         assert!(slice_range(items.clone(), Some((3, 3))).is_err());
-        assert!(slice_range(items.clone(), Some((2, 3))).is_err());
         assert!(slice_range(items.clone(), Some((2, 1))).is_err());
+        // 终点越界 → 收到最后一章（目录解析偏少时不整单作废）
+        assert_eq!(slice_range(items.clone(), Some((2, 3))).unwrap(), vec![3]);
+        assert_eq!(slice_range(items.clone(), Some((0, 99))).unwrap(), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn guess_dir_url_maps_book_to_dir() {
+        assert_eq!(
+            guess_dir_url("http://m.bbiquge8.net/book/145758/").as_deref(),
+            Some("http://m.bbiquge8.net/dir/145758/")
+        );
+        assert_eq!(
+            guess_dir_url("http://x.com/book/1").as_deref(),
+            Some("http://x.com/dir/1/")
+        );
+        // 非 book/<数字> 形态一律不猜
+        assert!(guess_dir_url("http://x.com/info/123/").is_none());
+        assert!(guess_dir_url("http://x.com/book/abc/").is_none());
+        assert!(guess_dir_url("http://x.com/book/").is_none());
     }
 }

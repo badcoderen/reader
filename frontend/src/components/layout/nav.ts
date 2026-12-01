@@ -3,7 +3,6 @@ import {
   BookText,
   Compass,
   Database,
-  Rss,
   Search,
   Settings2,
   Sparkles,
@@ -32,7 +31,6 @@ export const NAV_ITEMS: NavItem[] = [
   { to: "/search", label: "搜索", icon: Search },
   { to: "/library", label: "书海", icon: Compass },
   { to: "/sources", label: "书源", icon: BookText },
-  { to: "/rss", label: "订阅", icon: Rss },
   { to: "/me", label: "我的", icon: UserRound },
 ];
 
@@ -74,7 +72,6 @@ export const ROUTE_META: Record<string, RouteMeta> = {
   "/library": { kicker: "我的阅读空间", title: "书海" },
   "/sources": { kicker: "源中心", title: "书源" },
   "/cache-manage": { kicker: "偏好与数据", title: "缓存管理" },
-  "/rss": { kicker: "我的阅读空间", title: "RSS 订阅" },
   "/purify": { kicker: "偏好与数据", title: "正文净化" },
   "/settings": { kicker: "偏好与数据", title: "设置" },
   "/me": { kicker: "我的数据", title: "我的" },

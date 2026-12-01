@@ -1,6 +1,5 @@
 import {
   ArrowLeft,
-  Bot,
   AudioLines,
   Bookmark,
   BookmarkCheck,
@@ -25,7 +24,6 @@ import {
   DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
   IconButton,
   Slider,
@@ -67,9 +65,7 @@ export interface ReaderTopBarProps {
   onOpenToc: () => void;
   onOpenSettings: () => void;
   /** AI 阅读助手入口: 仅在设置开启时由页面传入, 未传则不渲染按钮 */
-  onOpenAi?: () => void;
   /** AI 面板当前展开(按钮高亮) */
-  aiOpen?: boolean;
   /** 点击正文隐藏工具条时: 顶栏向上收起 (内容随 flex 自适应扩展) */
   chromeHidden?: boolean;
 }
@@ -101,8 +97,6 @@ export function ReaderTopBar({
   onToggleImmersive,
   onOpenToc,
   onOpenSettings,
-  onOpenAi,
-  aiOpen = false,
   chromeHidden = false,
 }: ReaderTopBarProps) {
   return (
@@ -168,7 +162,7 @@ export function ReaderTopBar({
               size="sm"
               aria-label="更多操作"
               className={cn(
-                (ttsActive || autoScroll || immersive || aiOpen) && "text-accent",
+                (ttsActive || autoScroll || immersive) && "text-accent",
               )}
             >
               <MoreHorizontal />
@@ -193,15 +187,6 @@ export function ReaderTopBar({
               {immersive ? <Minimize2 /> : <Maximize2 />}
               {immersive ? "退出沉浸阅读" : "沉浸阅读"}
             </DropdownMenuItem>
-            {onOpenAi === undefined ? null : (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={onOpenAi}>
-                  <Bot />
-                  AI 阅读助手
-                </DropdownMenuItem>
-              </>
-            )}
           </DropdownMenuContent>
         </DropdownMenu>
         <IconButton

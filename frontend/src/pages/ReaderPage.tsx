@@ -3,7 +3,6 @@ import * as React from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
 import { GraphGenerateDialog } from "@/components/graph-demo/GraphGenerateDialog";
-import { AiChatPanel } from "@/components/reader/AiChatPanel";
 import { AnnotationsDrawer } from "@/components/reader/AnnotationsDrawer";
 import {
   AddBookmarkDialog,
@@ -23,7 +22,7 @@ import { SettingsPanel } from "@/components/reader/SettingsPanel";
 import { TocDrawer } from "@/components/reader/TocDrawer";
 import { TtsBar } from "@/components/reader/TtsBar";
 import { useShelfToggle } from "@/components/reader/useShelfToggle";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button, EmptyState, cn, toast } from "@/components/ui";
 import { useBookData } from "@/hooks/useBookData";
 import { useChapterContent } from "@/hooks/useChapterContent";
@@ -34,7 +33,6 @@ import { useTts } from "@/hooks/useTts";
 import { humanizeError } from "@/lib/errors";
 import { resolveReaderBoot } from "@/lib/bookInfoCache";
 import { BOOKS_QUERY_KEY, errorMessage } from "@/hooks/useBookshelf";
-import { getAiStatus } from "@/services/ai";
 import { saveBook } from "@/services/bookshelf";
 import { SwitchSourceDialog } from "@/components/book/SwitchSourceDialog";
 import { createBookmark, type Bookmark } from "@/services/bookmarks";
@@ -259,47 +257,6 @@ export default function ReaderPage() {
 
   const readMode = useSettingsStore((state) => state.readMode);
 
-  // AI 阅读助手: 设置开关决定入口是否出现; 后端是否配置模型决定面板可用态
-  const aiAssistant = useSettingsStore((state) => state.aiAssistant);
-  const [aiOpen, setAiOpen] = React.useState(false);
-  const aiStatusQuery = useQuery({
-    queryKey: ["aiStatus"],
-    queryFn: getAiStatus,
-    enabled: aiAssistant,
-    staleTime: 5 * 60 * 1000,
-  });
-  /** 点 AI 回答里的章节引用: 按标题反查章节并跳转 */
-  const jumpToTitle = React.useCallback(
-    (title: string) => {
-      // 模型有时把引用写成【第N章 …】/「第N章 …」: 去掉包裹符号再匹配
-      const needle = title
-        .trim()
-        .replace(/^[【\[「『]+/, "")
-        .replace(/[】\]」』]+$/, "")
-        .trim();
-      if (needle === "") {
-        return;
-      }
-      // 引用可能来自模型(标题可能被简写): 精确 → 章号前缀 → 包含匹配
-      let idx = chapters.findIndex((c) => c.title === needle);
-      if (idx < 0) {
-        const head = /^第[0-9零一二三四五六七八九十百千两]+章/.exec(needle);
-        if (head !== null) {
-          idx = chapters.findIndex((c) => c.title.startsWith(head[0]));
-        }
-      }
-      if (idx < 0) {
-        idx = chapters.findIndex(
-          (c) => c.title.includes(needle) || needle.includes(c.title),
-        );
-      }
-      if (idx >= 0) {
-        goToChapter(idx);
-        setAiOpen(false);
-      }
-    },
-    [chapters, goToChapter],
-  );
   const setTocOpen = useReaderUIStore((state) => state.setTocOpen);
   const setSettingsOpen = useReaderUIStore((state) => state.setSettingsOpen);
 
@@ -728,8 +685,6 @@ export default function ReaderPage() {
           onToggleImmersive={handleToggleImmersive}
           onOpenToc={handleOpenToc}
           onOpenSettings={handleOpenSettings}
-          onOpenAi={aiAssistant ? () => setAiOpen(true) : undefined}
-          aiOpen={aiAssistant && aiOpen}
           chromeHidden={chromeHidden}
         />
 
@@ -879,17 +834,6 @@ export default function ReaderPage() {
         />
         </div>
 
-        <AiChatPanel
-          open={aiAssistant && aiOpen}
-          onClose={() => setAiOpen(false)}
-          bookUrl={bookUrl}
-          bookName={displayBookName}
-          titles={chapters.map((c) => c.title)}
-          currentTitle={chapters[progress.index]?.title ?? ""}
-          configured={aiStatusQuery.data?.enabled === true}
-          model={aiStatusQuery.data?.model ?? null}
-          onJump={jumpToTitle}
-        />
       </div>
 
       {/* 朗读浮动条: 盖在底栏上方, idle 时组件自己不渲染 */}

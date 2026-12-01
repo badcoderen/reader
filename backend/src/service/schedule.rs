@@ -17,6 +17,7 @@ use crate::storage::Storage;
 /// 订阅源刷新周期（6 小时）
 const SUB_REFRESH_INTERVAL: Duration = Duration::from_secs(6 * 3600);
 /// RSS 源刷新周期（30 分钟）
+#[allow(dead_code)]
 const RSS_REFRESH_INTERVAL: Duration = Duration::from_secs(30 * 60);
 /// 自动备份保留份数（最近 7 份）
 const AUTO_BACKUP_KEEP: usize = 7;
@@ -29,7 +30,6 @@ pub fn spawn_schedule_jobs(storage: Storage) {
         let mut interval = tokio::time::interval(Duration::from_secs(10 * 60));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last_sub = std::time::Instant::now();
-        let mut last_rss = std::time::Instant::now();
         loop {
             interval.tick().await;
             // ① 书架更新（原有 F-35：can_update=1 的书回写最新章节/总数）
@@ -45,14 +45,6 @@ pub fn spawn_schedule_jobs(storage: Storage) {
                 }
                 last_sub = std::time::Instant::now();
             }
-            // ③ RSS 源自动刷新（每 30 分钟，节流）
-            if last_rss.elapsed() >= RSS_REFRESH_INTERVAL {
-                match run_rss_refresh(&storage).await {
-                    Ok(n) => tracing::info!("RSS 源自动刷新完成：{n} 个源"),
-                    Err(e) => tracing::warn!("RSS 源自动刷新失败: {e:#}"),
-                }
-                last_rss = std::time::Instant::now();
-            }
         }
     });
 }
@@ -61,6 +53,7 @@ pub fn spawn_schedule_jobs(storage: Storage) {
 ///
 /// 每天 READER_AUTO_BACKUP_HOUR（0-23，默认 3 = 03:00）触发一次（同日不重复）；
 /// 环境变量为空 → 默认 3；非法值 → 告警并回退默认。
+#[allow(dead_code)]
 pub fn spawn_auto_backup_job(storage: Storage) {
     let raw = std::env::var("READER_AUTO_BACKUP_HOUR").unwrap_or_default();
     let hour: i64 = if raw.trim().is_empty() {
@@ -163,6 +156,7 @@ pub async fn run_source_sub_refresh(storage: &Storage) -> Result<usize> {
 
 /// RSS 源定时刷新（GAP #101）：各命名空间启用的 RSS 源抓取文章入库（第 1 页）。
 /// 返回刷新成功的源数（单源失败仅告警）。
+#[allow(dead_code)]
 pub async fn run_rss_refresh(storage: &Storage) -> Result<usize> {
     let nss = storage.schedule_namespaces().await;
     let mut refreshed = 0usize;
